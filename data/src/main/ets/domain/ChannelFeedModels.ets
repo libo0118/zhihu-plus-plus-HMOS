@@ -12,10 +12,24 @@ export enum ChannelFeedItemKind {
   DAILY_STORY = 'daily_story'
 }
 
+export interface EveryoneSeeingHotComment {
+  readonly avatarUrl?: string;
+  readonly authorName: string;
+  readonly actionText: string;
+  readonly content: string;
+}
+
 export interface ChannelContentItem {
   readonly kind: ChannelFeedItemKind.CONTENT;
   readonly feedItem: FeedItem;
   readonly topicIds: Array<string>;
+  readonly isEveryoneSeeing?: boolean;
+  readonly hotLabel?: string;
+  readonly hotMetricsText?: string;
+  readonly recReasonText?: string;
+  readonly recReasonAvatarUrl?: string;
+  readonly recReasonTag?: string;
+  readonly hotCommentPreview?: EveryoneSeeingHotComment;
 }
 
 export interface DailyStorySummary {

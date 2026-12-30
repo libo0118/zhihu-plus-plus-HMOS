@@ -16,21 +16,26 @@ import {
   DefaultChannelFeedRepository,
   decodeChannelContentPage,
   decodeDailyFeedPage,
+  decodeEveryoneSeeingPage,
   decodeQuestionAnswerFeedPage,
+  EVERYONE_SEEING_BASE_URL,
   FeedDecodeOptions,
+  FeedTargetKind,
   FOLLOWING_FEED_BASE_URL,
   FOLLOWING_RECOMMEND_FEED_BASE_URL,
   HOT_FEED_BASE_URL,
   HttpFailure,
   HttpFailureKind,
   isChannelFeedCursorUrl,
+  isEveryoneSeeingCursorUrl,
   PreparedZhihuHttpRequest,
   SessionCookie,
   SessionCookieProvider,
   ZhihuHttpClient,
   ZhihuHttpResponse,
   ZhihuHttpTransport,
-  ZhihuHttpTransportFactory
+  ZhihuHttpTransportFactory,
+  ZhihuMobileHttpClient
 } from 'data';
 
 class ChannelCookieProvider implements SessionCookieProvider {
@@ -610,6 +615,192 @@ export default function channelFeedRepositoryTest(): void {
       expect(actionTextOf(followingRecommend, 1)).assertEqual('发表了文章');
       expect(actionTextOf(followingRecommend, 2)).assertEqual('回答了问题');
       expect(actionTextOf(hot, 1)).assertEqual('李四 发表了文章');
+    });
+
+    it('decodesV3HotLabelsAndMobileStyle10HotItems', 0, () => {
+      const v3Json = '{"data":[' +
+        '{"type":"hot_list_feed","id":"h1","detail_text":"539 万热度","debut":true,' +
+        '"target":{"type":"question","id":"1001","title":"新上榜问题","answer_count":208}},' +
+        '{"type":"hot_list_feed","id":"h2","detail_text":"410 万热度","trend":2,' +
+        '"target":{"type":"question","id":"1002","title":"升温热榜问题","answer_count":99}}' +
+        '],"paging":{"is_end":true}}';
+      const v3Page = decodeChannelContentPage(v3Json);
+      expect(v3Page.items.length).assertEqual(2);
+      if (v3Page.items[0].kind === ChannelFeedItemKind.CONTENT &&
+        v3Page.items[1].kind === ChannelFeedItemKind.CONTENT) {
+        expect(v3Page.items[0].hotLabel).assertEqual('new');
+        expect(v3Page.items[0].hotMetricsText).assertEqual('539 万热度');
+        expect(v3Page.items[1].hotLabel).assertEqual('hot');
+        expect(v3Page.items[1].hotMetricsText).assertEqual('410 万热度');
+      } else {
+        expect(false).assertTrue();
+      }
+
+      const mobileHotJson = '{"data":[' +
+        '{"type":"hot_list_feed","style_type":"10","id":"0_1","card_id":"Q_2121570204727645984",' +
+        '"card_label":{"type":"hot"},"feed_specific":{"answer_count":211},' +
+        '"target":{"title_area":{"text":"移动端热榜标题"},"excerpt_area":{"text":"摘要"},' +
+        '"image_area":{"url":"https://pic2.zhimg.com/cover.jpg"},"metrics_area":{"text":"541 万热度"},' +
+        '"link":{"url":"https://www.zhihu.com/question/2121570204727645984"}}},' +
+        '{"type":"hot_list_feed","style_type":"10","id":"1_1","card_id":"Q_484150077",' +
+        '"card_label":{"type":"new"},"feed_specific":{"answer_count":483},' +
+        '"target":{"title_area":{"text":"新上榜移动端热榜"},"excerpt_area":{"text":"[视频]"},' +
+        '"image_area":{"url":""},"metrics_area":{"text":"319 万热度"},' +
+        '"link":{"url":"https://www.zhihu.com/question/484150077"}}}' +
+        '],"paging":{"is_end":true}}';
+      const mobilePage = decodeChannelContentPage(mobileHotJson);
+      expect(mobilePage.items.length).assertEqual(2);
+      if (mobilePage.items[0].kind === ChannelFeedItemKind.CONTENT &&
+        mobilePage.items[1].kind === ChannelFeedItemKind.CONTENT) {
+        expect(mobilePage.items[0].feedItem.target.kind).assertEqual(FeedTargetKind.QUESTION);
+        expect(mobilePage.items[0].feedItem.target.id).assertEqual('2121570204727645984');
+        expect(mobilePage.items[0].feedItem.target.title).assertEqual('移动端热榜标题');
+        expect(mobilePage.items[0].feedItem.target.thumbnailUrl).assertEqual('https://pic2.zhimg.com/cover.jpg');
+        expect(mobilePage.items[0].feedItem.target.answerCount).assertEqual(211);
+        expect(mobilePage.items[0].hotLabel).assertEqual('hot');
+        expect(mobilePage.items[0].hotMetricsText).assertEqual('541 万热度');
+        expect(mobilePage.items[1].hotLabel).assertEqual('new');
+        expect(mobilePage.items[1].feedItem.target.excerpt).assertEqual('');
+        expect(mobilePage.items[1].feedItem.target.thumbnailUrl).assertUndefined();
+      } else {
+        expect(false).assertTrue();
+      }
+    });
+
+    it('decodesEveryoneSeeingItemsWithHotCommentRecReasonAndRoutes', 0, () => {
+      const json = '{"module":{"name":"大家在看"},"data":[' +
+        '{"type":"hot_list_feed","style_type":"11","id":"0_1","card_id":"A_2041471416189673492",' +
+        '"target":{"title_area":{"text":"追妻火葬场为什么追不回来？"},' +
+        '"excerpt_area":{"text":"春日围猎摘要"},"image_area":{"url":"","fb_mut_pic":"1"},' +
+        '"link":{"url":"https://zhihu.com/question/656009024/answer/2041471416189673492"},' +
+        '"author_area":{"id":"a1","name":"腼腆小美","avatar_url":"https://pic4.zhimg.com/a1.jpg","is_following":false},' +
+        '"rec_reason_area":{"action_text":"等 4541 人赞同","tag_area":{"text":"热度飙升","type":"soaring_popularity"},' +
+        '"avatars":["https://pica.zhimg.com/u1.jpg"]}}},' +
+        '{"type":"hot_list_feed","style_type":"11","id":"1_1","card_id":"A_2045929464589022827",' +
+        '"target":{"title_area":{"text":"清醒到极致的女主是怎样的？"},' +
+        '"excerpt_area":{"text":"及笄那年摘要"},' +
+        '"image_area":{"url":"","urls":["https://pic3.zhimg.com/multi.jpg"]},' +
+        '"link":{"url":"https://zhihu.com/question/654616896/answer/2045929464589022827"},' +
+        '"author_area":{"id":"a2","name":"宫墙往事","avatar_url":"https://picx.zhimg.com/a2.jpg"}},' +
+        '"extra":{"ui_content":{"avatar":"https://pica.zhimg.com/c1.jpg","name":"鄢世韵",' +
+        '"action":"的热评：","desc":"脑子转得快"}}},' +
+        '{"type":"hot_list_feed","style_type":"11","id":"2_1","card_id":"P_987654321",' +
+        '"target":{"title_area":{"text":"专栏文章兜底"},"excerpt_area":{"text":"文章摘要"},' +
+        '"link":{"url":""}}}' +
+        '],"paging":{"is_end":false,"next":"https://api.zhihu.com/topstory/hot-lists/everyone-seeing?fb_mut_pic=1&limit=15&offset=15"}}';
+      const decoded = decodeEveryoneSeeingPage(json);
+      expect(decoded.items.length).assertEqual(3);
+      expect(decoded.cursor.isEnd).assertFalse();
+      expect(decoded.cursor.next).assertEqual(
+        'https://api.zhihu.com/topstory/hot-lists/everyone-seeing?fb_mut_pic=1&limit=15&offset=15'
+      );
+      if (decoded.items[0].kind === ChannelFeedItemKind.CONTENT &&
+        decoded.items[1].kind === ChannelFeedItemKind.CONTENT &&
+        decoded.items[2].kind === ChannelFeedItemKind.CONTENT) {
+        expect(decoded.items[0].isEveryoneSeeing).assertTrue();
+        expect(decoded.items[0].feedItem.target.kind).assertEqual(FeedTargetKind.ANSWER);
+        expect(decoded.items[0].feedItem.target.id).assertEqual('2041471416189673492');
+        expect(decoded.items[0].feedItem.target.questionId).assertEqual('656009024');
+        expect(decoded.items[0].feedItem.target.author?.name).assertEqual('腼腆小美');
+        expect(decoded.items[0].recReasonText).assertEqual('等 4541 人赞同');
+        expect(decoded.items[0].recReasonAvatarUrl).assertEqual('https://pica.zhimg.com/u1.jpg');
+        expect(decoded.items[0].recReasonTag).assertEqual('热度飙升');
+        expect(decoded.items[0].hotCommentPreview).assertUndefined();
+
+        expect(decoded.items[1].feedItem.target.thumbnailUrl).assertEqual('https://pic3.zhimg.com/multi.jpg');
+        expect(decoded.items[1].hotCommentPreview?.authorName).assertEqual('鄢世韵');
+        expect(decoded.items[1].hotCommentPreview?.actionText).assertEqual('的热评：');
+        expect(decoded.items[1].hotCommentPreview?.content).assertEqual('脑子转得快');
+        expect(decoded.items[1].hotCommentPreview?.avatarUrl).assertEqual('https://pica.zhimg.com/c1.jpg');
+
+        expect(decoded.items[2].feedItem.target.kind).assertEqual(FeedTargetKind.ARTICLE);
+        expect(decoded.items[2].feedItem.target.id).assertEqual('987654321');
+      } else {
+        expect(false).assertTrue();
+      }
+    });
+
+    it('loadsEveryoneSeeingViaMobileClientWithoutZseAndFiltersBlocked', 0, async () => {
+      expect(isEveryoneSeeingCursorUrl(EVERYONE_SEEING_BASE_URL)).assertTrue();
+      expect(isEveryoneSeeingCursorUrl(
+        'https://api.zhihu.com/topstory/hot-lists/everyone-seeing?fb_mut_pic=1&limit=15&offset=15'
+      )).assertTrue();
+      expect(isEveryoneSeeingCursorUrl('https://evil.example/topstory/hot-lists/everyone-seeing')).assertFalse();
+      expect(isEveryoneSeeingCursorUrl('https://www.zhihu.com/api/v3/feed/topstory/hot-lists/total')).assertFalse();
+
+      const pageJson = '{"data":[' +
+        '{"id":"e1","card_id":"A_11","target":{"title_area":{"text":"热榜屏蔽词命中"},"excerpt_area":{"text":"摘要"},' +
+        '"link":{"url":"https://zhihu.com/question/1/answer/11"},"author_area":{"id":"u1","name":"作者1"}}},' +
+        '{"id":"e2","card_id":"A_22","target":{"title_area":{"text":"保留的大家在看"},"excerpt_area":{"text":"正常摘要"},' +
+        '"link":{"url":"https://zhihu.com/question/2/answer/22"},"author_area":{"id":"u2","name":"作者2"}}}' +
+        '],"paging":{"is_end":true}}';
+      const mobileFactory = new SequenceChannelTransportFactory([
+        new ChannelOutcome(new TestHttpResponse(200, pageJson))
+      ]);
+      const matcher = new TitleBlockingMatcher();
+      const repository = new DefaultChannelFeedRepository(
+        new ZhihuHttpClient(),
+        matcher,
+        new ZhihuMobileHttpClient(undefined, mobileFactory)
+      );
+      const page = await repository.loadEveryoneSeeingPage();
+      expect(page.items.length).assertEqual(1);
+      expect(mobileFactory.requests.length).assertEqual(1);
+      expect(mobileFactory.requests[0].url).assertEqual(EVERYONE_SEEING_BASE_URL);
+      expect(JSON.stringify(mobileFactory.requests[0].headers).includes('x-zse-96')).assertFalse();
+      if (page.items[0].kind === ChannelFeedItemKind.CONTENT) {
+        expect(page.items[0].feedItem.target.id).assertEqual('22');
+      } else {
+        expect(false).assertTrue();
+      }
+
+      let invalidFailure: ChannelFeedRepositoryFailure | undefined = undefined;
+      try {
+        await repository.loadEveryoneSeeingPage('https://evil.example/topstory/hot-lists/everyone-seeing');
+      } catch (error) {
+        if (error instanceof ChannelFeedRepositoryFailure) {
+          invalidFailure = error;
+        }
+      }
+      expect(invalidFailure?.kind).assertEqual(ChannelFeedRepositoryFailureKind.INVALID_CURSOR);
+    });
+
+    it('normalizesHttpEveryoneSeeingNextAndRequestCursorsToHttps', 0, async () => {
+      const firstPageJson = '{"data":[' +
+        '{"id":"","card_id":"A_31","target":{"title_area":{"text":"第一页大家在看"},"excerpt_area":{"text":"摘要"},' +
+        '"link":{"url":"https://zhihu.com/question/3/answer/31"}}}' +
+        '],"paging":{"is_end":false,' +
+        '"next":"http://api.zhihu.com/topstory/hot-lists/everyone-seeing?fb_mut_pic=1&limit=15&offset=15"}}';
+      const secondPageJson = '{"data":[' +
+        '{"id":"e32","card_id":"A_32","target":{"title_area":{"text":"第二页大家在看"},"excerpt_area":{"text":"摘要"},' +
+        '"link":{"url":"https://zhihu.com/question/3/answer/32"}}}' +
+        '],"paging":{"is_end":true}}';
+      const mobileFactory = new SequenceChannelTransportFactory([
+        new ChannelOutcome(new TestHttpResponse(200, firstPageJson)),
+        new ChannelOutcome(new TestHttpResponse(200, secondPageJson))
+      ]);
+      const repository = new DefaultChannelFeedRepository(
+        new ZhihuHttpClient(),
+        undefined,
+        new ZhihuMobileHttpClient(undefined, mobileFactory)
+      );
+      const first = await repository.loadEveryoneSeeingPage();
+      expect(first.items.length).assertEqual(1);
+      expect(first.cursor.next).assertEqual(
+        'https://api.zhihu.com/topstory/hot-lists/everyone-seeing?fb_mut_pic=1&limit=15&offset=15'
+      );
+      if (first.items[0].kind === ChannelFeedItemKind.CONTENT) {
+        expect(first.items[0].feedItem.id).assertEqual('answer_31');
+      } else {
+        expect(false).assertTrue();
+      }
+      const second = await repository.loadEveryoneSeeingPage(
+        'http://api.zhihu.com/topstory/hot-lists/everyone-seeing?fb_mut_pic=1&limit=15&offset=15'
+      );
+      expect(second.items.length).assertEqual(1);
+      expect(mobileFactory.requests[1].url).assertEqual(
+        'https://api.zhihu.com/topstory/hot-lists/everyone-seeing?fb_mut_pic=1&limit=15&offset=15'
+      );
     });
   });
 }

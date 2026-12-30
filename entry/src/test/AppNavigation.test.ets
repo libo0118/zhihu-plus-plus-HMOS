@@ -16,7 +16,11 @@ import {
   WhatsNewDestination
 } from 'core';
 import {
+  BottomBarOrderTransition,
+  bottomBarOrderSignature,
+  decodeBottomBarOrder,
   isTopLevelTabIndex,
+  resolveBottomBarOrderTransition,
   TopLevelTab,
   topLevelTabForDestination,
   topLevelTabLabel
@@ -429,6 +433,70 @@ export default function appNavigationTest(): void {
 
       expect(shouldPushAppDestination(undefined, destination)).assertTrue();
       expect(shouldPushAppDestination(duplicate, destination)).assertFalse();
+    });
+
+    it('decodesBottomBarOrderWithValidationAndSignatures', 0, () => {
+      const customOrder: Array<number> = decodeBottomBarOrder('Daily,Home,ReadHistory,Hot,Settings');
+      expect(bottomBarOrderSignature(customOrder)).assertEqual('3,0,4,2,6');
+      expect(customOrder.length).assertEqual(5);
+
+      const dedupedOrder: Array<number> = decodeBottomBarOrder('Home,Home,Hot,Daily,Settings');
+      expect(bottomBarOrderSignature(dedupedOrder)).assertEqual('0,2,3,6');
+
+      const minimalOrder: Array<number> = decodeBottomBarOrder('Home,Hot,Settings');
+      expect(bottomBarOrderSignature(minimalOrder)).assertEqual('0,2,6');
+
+      const defaultSignature: string = bottomBarOrderSignature([
+        TopLevelTab.HOME,
+        TopLevelTab.FOLLOWING,
+        TopLevelTab.HOT,
+        TopLevelTab.DAILY,
+        TopLevelTab.ACCOUNT
+      ]);
+      expect(defaultSignature).assertEqual('0,1,2,3,6');
+      expect(bottomBarOrderSignature(decodeBottomBarOrder('Home,Settings'))).assertEqual(defaultSignature);
+      expect(bottomBarOrderSignature(decodeBottomBarOrder(''))).assertEqual(defaultSignature);
+      expect(bottomBarOrderSignature(decodeBottomBarOrder('Home,Following,Hot,Daily')))
+        .assertEqual(defaultSignature);
+      expect(bottomBarOrderSignature(decodeBottomBarOrder('Home,Following,Hot,Daily,ReadHistory,Settings')))
+        .assertEqual(defaultSignature);
+    });
+
+    it('resolvesBottomBarOrderTransitionKeepingActiveTabAndFallbackIndex', 0, () => {
+      const previousOrder: Array<number> = [
+        TopLevelTab.HOME,
+        TopLevelTab.HOT,
+        TopLevelTab.DAILY,
+        TopLevelTab.HISTORY,
+        TopLevelTab.ACCOUNT
+      ];
+      // [0,2,3,4,6] -> [3,0,4,2,6]，原激活页签 HOT(2) 在槽位 1，重排后应落到槽位 3。
+      const reordered: BottomBarOrderTransition = resolveBottomBarOrderTransition(
+        previousOrder, 1, 'Daily,Home,ReadHistory,Hot,Settings');
+      expect(reordered.changed).assertTrue();
+      expect(bottomBarOrderSignature(reordered.order)).assertEqual('3,0,4,2,6');
+      expect(reordered.index).assertEqual(3);
+
+      // 相同顺序时 changed === false，避免不必要的 HdsTabs 整棵重建。
+      const unchanged: BottomBarOrderTransition = resolveBottomBarOrderTransition(
+        reordered.order, reordered.index, 'Daily,Home,ReadHistory,Hot,Settings');
+      expect(unchanged.changed).assertFalse();
+      expect(bottomBarOrderSignature(unchanged.order)).assertEqual('3,0,4,2,6');
+      expect(unchanged.index).assertEqual(3);
+
+      // 当前激活页签（FOLLOWING）被隐藏移除时回退到索引 0。
+      const defaultOrder: Array<number> = [
+        TopLevelTab.HOME,
+        TopLevelTab.FOLLOWING,
+        TopLevelTab.HOT,
+        TopLevelTab.DAILY,
+        TopLevelTab.ACCOUNT
+      ];
+      const hiddenActiveTab: BottomBarOrderTransition = resolveBottomBarOrderTransition(
+        defaultOrder, 1, 'Daily,Home,ReadHistory,Hot,Settings');
+      expect(hiddenActiveTab.changed).assertTrue();
+      expect(bottomBarOrderSignature(hiddenActiveTab.order)).assertEqual('3,0,4,2,6');
+      expect(hiddenActiveTab.index).assertEqual(0);
     });
   });
 }

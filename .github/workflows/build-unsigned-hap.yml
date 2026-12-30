@@ -1,0 +1,138 @@
+name: Build Unsigned HarmonyOS HAP
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: '构建模式（release 或 debug）'
+        required: false
+        type: choice
+        default: 'release'
+        options:
+          - release
+          - debug
+  push:
+    branches: [main]
+    tags: ['v*', 'HMOSv*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: harmonyos-unsigned-${{ github.ref }}-${{ github.event_name }}-${{ inputs.build_mode || 'release' }}
+  cancel-in-progress: true
+
+jobs:
+  hap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HARMONY_CLI_TOOLS_VERSION: '26.0.0.821'
+      BUILD_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.build_mode || 'release' }}
+    steps:
+      # AGENTS.md is tracked as a 120000 symlink whose payload exceeds Linux PATH_MAX/4096.
+      # Disable symlinks globally and exclude /AGENTS.md via non-cone sparse-checkout.
+      - name: Disable git symlinks globally
+        run: git config --global core.symlinks false
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/AGENTS.md
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run Linux-compatible Node unit tests
+        run: node --test scripts/test-release-symbol-maps.mjs
+
+      # SDK mirror tag 26.0.0.821 points to 8b294a949bdf7191e1a7ffa878be748c9032983b.
+      # setup-ohos verifies the downloaded archive's published SHA-256 before extraction.
+      - name: Verify SDK mirror release reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          actual=$(gh api repos/ErBWs/ohos-sdk/git/ref/tags/26.0.0.821 --jq '.object.sha')
+          test "$actual" = '8b294a949bdf7191e1a7ffa878be748c9032983b'
+
+      - name: Free runner disk space for HarmonyOS SDK
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          df -h /
+
+      - name: Set up pinned HarmonyOS CLI tools and bundled Node runtime
+        uses: ErBWs/setup-ohos@4dbb63025116eb6165ceac58a4bf47cbdc5ac721 # v2.0.0
+        with:
+          version: '26.0.0.821'
+          cache: 'true'
+
+      - name: Export DEVECO_SDK_HOME and inspect build toolchain
+        run: |
+          echo "DEVECO_SDK_HOME=$HOS_SDK_HOME" >> "$GITHUB_ENV"
+          node --version
+          ohpm --version
+          hvigorw --version
+          cat "$HOS_SDK_HOME/default/sdk-pkg.json"
+          ls -la "$HOS_SDK_HOME/default"
+          if [ -d "$HOS_SDK_HOME/default/hms" ]; then
+            echo "HMS SDK directory present:"
+            ls -la "$HOS_SDK_HOME/default/hms"
+          else
+            echo "::warning::HMS SDK directory not found at $HOS_SDK_HOME/default/hms"
+          fi
+          find "$(dirname "$HOS_SDK_HOME")/tool" -maxdepth 4 -name hvigor-config.json5 -print -exec cat {} \; || true
+
+      - name: Install HarmonyOS dependencies
+        run: ohpm install --all
+
+      - name: Assemble unsigned HAP
+        run: |
+          hvigorw --mode module \
+            -p product=default \
+            -p module=entry@default \
+            -p buildMode="$BUILD_MODE" \
+            assembleHap --no-daemon --stacktrace
+
+      - name: Verify unsigned HAP and generate dist artifacts
+        run: |
+          node scripts/verify-unsigned-hap.mjs --build-mode "$BUILD_MODE"
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+          cat dist/build-info.json
+
+      - name: Upload unsigned HAP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhihu-plus-plus-HMOS-${{ env.BUILD_MODE }}-unsigned
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/*.hap
+            dist/SHA256SUMS.txt
+            dist/build-info.json
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          assets=(dist/*.hap dist/SHA256SUMS.txt dist/build-info.json)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "No release assets found in dist/" >&2
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --title "$GITHUB_REF_NAME" \
+              --notes "HarmonyOS unsigned HAP (${BUILD_MODE}) for Zhihu++ HMOS ${GITHUB_REF_NAME}."
+          fi

@@ -17,6 +17,7 @@ import { dailyFeedDateAtIndex, dailyDateCursor, dailyPickerDate } from '../main/
 import {
   ChannelFeedController,
   ChannelFeedPhase,
+  ChannelFeedViewState,
   mergeChannelFeedItems
 } from '../main/ets/pages/ChannelFeedState';
 
@@ -54,6 +55,31 @@ class ControlledChannelRepository implements ChannelFeedRepository {
 
   fail(index: number, error: HttpFailure = new HttpFailure(HttpFailureKind.NETWORK)): void {
     const request = this.pending.find((_request: PendingChannelRequest, currentIndex: number): boolean =>
+      currentIndex === index);
+    request?.reject(error);
+  }
+}
+
+class EveryoneSeeingControlledRepository extends ControlledChannelRepository {
+  readonly everyoneSeeingCursors: Array<string | undefined> = [];
+  private readonly pendingEveryoneSeeing: Array<PendingChannelRequest> = [];
+
+  loadEveryoneSeeingPage(cursor?: string): Promise<ChannelFeedPage> {
+    this.everyoneSeeingCursors.push(cursor);
+    return new Promise<ChannelFeedPage>((resolve: (page: ChannelFeedPage) => void,
+      reject: (error: HttpFailure) => void): void => {
+      this.pendingEveryoneSeeing.push({ resolve: resolve, reject: reject });
+    });
+  }
+
+  succeedEveryoneSeeing(index: number, value: ChannelFeedPage): void {
+    const request = this.pendingEveryoneSeeing.find((_request: PendingChannelRequest, currentIndex: number): boolean =>
+      currentIndex === index);
+    request?.resolve(value);
+  }
+
+  failEveryoneSeeing(index: number, error: HttpFailure = new HttpFailure(HttpFailureKind.NETWORK)): void {
+    const request = this.pendingEveryoneSeeing.find((_request: PendingChannelRequest, currentIndex: number): boolean =>
       currentIndex === index);
     request?.reject(error);
   }
@@ -362,6 +388,96 @@ export default function channelFeedStateTest(): void {
       );
       expect(merged.length).assertEqual(3);
     });
+
+    it('chainsEveryoneSeeingPaginationDeduplicatesAndResetsOnRefresh', 0, async () => {
+      const repository = new EveryoneSeeingControlledRepository();
+      const controller = new ChannelFeedController(ChannelFeedSource.HOT, repository);
+      controller.activate();
+      const initial = controller.loadInitial();
+      repository.succeed(0, page([content('10', FeedTargetKind.QUESTION), content('20', FeedTargetKind.QUESTION)],
+        undefined, true));
+      await initial;
+
+      expect(repository.everyoneSeeingCursors.length).assertEqual(1);
+      expect(repository.everyoneSeeingCursors[0]).assertUndefined();
+      expect(controller.snapshot().everyoneSeeingLoading).assertTrue();
+
+      repository.succeedEveryoneSeeing(0, page([
+        everyoneSeeingContent('10', FeedTargetKind.QUESTION),
+        everyoneSeeingContent('101', FeedTargetKind.ANSWER)
+      ], 'https://api.zhihu.com/topstory/hot-lists/everyone-seeing?offset=15', false));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(contentIds(controller.snapshot().items)).assertEqual('10,20,101');
+      expect(controller.snapshot().canLoadMore).assertTrue();
+      expect(controller.snapshot().everyoneSeeingLoading).assertFalse();
+
+      const nextPage = controller.loadMore();
+      expect(repository.everyoneSeeingCursors[1]).assertEqual(
+        'https://api.zhihu.com/topstory/hot-lists/everyone-seeing?offset=15'
+      );
+      repository.succeedEveryoneSeeing(1, page([
+        everyoneSeeingContent('101', FeedTargetKind.ANSWER),
+        everyoneSeeingContent('102', FeedTargetKind.ANSWER)
+      ], undefined, true));
+      await nextPage;
+      expect(contentIds(controller.snapshot().items)).assertEqual('10,20,101,102');
+      expect(controller.snapshot().canLoadMore).assertFalse();
+
+      const refreshed = controller.refresh();
+      repository.succeed(1, page([content('30', FeedTargetKind.QUESTION)], undefined, true));
+      await refreshed;
+      expect(contentIds(controller.snapshot().items)).assertEqual('30');
+      expect(repository.everyoneSeeingCursors.length).assertEqual(3);
+      expect(repository.everyoneSeeingCursors[2]).assertUndefined();
+      repository.succeedEveryoneSeeing(2, page([everyoneSeeingContent('201', FeedTargetKind.ANSWER)], undefined, true));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(contentIds(controller.snapshot().items)).assertEqual('30,201');
+    });
+
+    it('isolatesEveryoneSeeingFailureFromHotListAndSupportsRetry', 0, async () => {
+      const repository = new EveryoneSeeingControlledRepository();
+      const controller = new ChannelFeedController(ChannelFeedSource.HOT, repository);
+      controller.activate();
+      const initial = controller.loadInitial();
+      repository.succeed(0, page([content('1', FeedTargetKind.QUESTION), content('2', FeedTargetKind.QUESTION)],
+        undefined, true));
+      await initial;
+
+      repository.failEveryoneSeeing(0);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(controller.snapshot().phase).assertEqual(ChannelFeedPhase.READY);
+      expect(contentIds(controller.snapshot().items)).assertEqual('1,2');
+      expect(controller.snapshot().errorMessage).assertUndefined();
+      expect((controller.snapshot().everyoneSeeingError ?? '').length > 0).assertTrue();
+
+      const retried = controller.retryEveryoneSeeing();
+      repository.succeedEveryoneSeeing(1, page([everyoneSeeingContent('99', FeedTargetKind.ANSWER)], undefined, true));
+      await retried;
+      expect(controller.snapshot().everyoneSeeingError).assertUndefined();
+      expect(contentIds(controller.snapshot().items)).assertEqual('1,2,99');
+    });
+
+    it('preventsSynchronousReentryWhenObserverTriggersLoadMoreAfterHotPageEnds', 0, async () => {
+      const repository = new EveryoneSeeingControlledRepository();
+      let controllerRef: ChannelFeedController | undefined = undefined;
+      const controller = new ChannelFeedController(ChannelFeedSource.HOT, repository, (state: ChannelFeedViewState): void => {
+        if (state.phase === ChannelFeedPhase.READY && state.canLoadMore && !state.refreshing && !state.loadingMore) {
+          void controllerRef?.loadMore();
+        }
+      });
+      controllerRef = controller;
+      controller.activate();
+      const initial = controller.loadInitial();
+      repository.succeed(0, page([content('1', FeedTargetKind.QUESTION)], undefined, true));
+      await initial;
+
+      expect(repository.everyoneSeeingCursors.length).assertEqual(1);
+      expect(controller.snapshot().everyoneSeeingLoading).assertTrue();
+      expect(controller.snapshot().loadingMore).assertTrue();
+    });
   });
 }
 
@@ -382,6 +498,28 @@ function content(id: string, kind: FeedTargetKind = FeedTargetKind.ANSWER): Chan
         url: `https://www.zhihu.com/${id}`,
         voteupCount: 1,
         commentCount: 2,
+        topicIds: []
+      }
+    }
+  };
+}
+
+function everyoneSeeingContent(id: string, kind: FeedTargetKind = FeedTargetKind.ANSWER): ChannelContentItem {
+  return {
+    kind: ChannelFeedItemKind.CONTENT,
+    topicIds: [],
+    isEveryoneSeeing: true,
+    feedItem: {
+      id: `es-${id}`,
+      verb: '',
+      createdAt: 0,
+      updatedAt: 0,
+      target: {
+        kind: kind,
+        id: id,
+        title: `${id} title`,
+        excerpt: `${id} excerpt`,
+        url: `https://zhihu.com/question/1/answer/${id}`,
         topicIds: []
       }
     }

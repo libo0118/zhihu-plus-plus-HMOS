@@ -61,7 +61,7 @@ export struct AccountPage {
   build() {
     Scroll(this.scroller) {
       Column() {
-        Column({ space: 24 }) {
+        Column({ space: 14 }) {
           this.profileSection()
           this.quickSection()
           if (this.layout().mode === AccountLayoutMode.TWO_COLUMN) {
@@ -118,9 +118,8 @@ export struct AccountPage {
     .align(Alignment.TopStart)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
-    // 本页已隐藏顶部标题栏，内容从屏幕顶端开始绘制：让出状态栏后再留 24vp 呼吸空间，
-    // 避免头像资料区贴着状态栏（原来 8vp 仍然偏挤）。
-    .contentStartOffset(this.statusBarHeightVp + 24)
+    // 本页已隐藏顶部标题栏，内容从屏幕顶端开始绘制：让出状态栏后再留 8vp 紧凑间隔。
+    .contentStartOffset(this.statusBarHeightVp + 8)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor($r('app.color.page_background'))
     .onAreaChange((_oldArea: Area, newArea: Area): void => {
@@ -134,9 +133,9 @@ export struct AccountPage {
       Row({ space: $r('app.float.spacing_small') }) {
         Stack({ alignContent: Alignment.Center }) {
           Text(this.avatarLetter.length > 0 ? this.avatarLetter : '知')
-            .width(56)
-            .height(56)
-            .borderRadius(28)
+            .width(46)
+            .height(46)
+            .borderRadius(23)
             .backgroundColor(themeColorContainerColor(this.resolvedThemeColor))
             .fontSize($r('app.float.heading_font_size'))
             .fontWeight(FontWeight.Medium)
@@ -145,9 +144,9 @@ export struct AccountPage {
           if (this.avatarUrl.length > 0) {
             Image(this.avatarUrl)
               .id('account_overview_avatar')
-              .width(56)
-              .height(56)
-              .borderRadius(28)
+              .width(46)
+              .height(46)
+              .borderRadius(23)
               .objectFit(ImageFit.Cover)
           }
         }
@@ -155,7 +154,7 @@ export struct AccountPage {
         Column({ space: $r('app.float.spacing_xsmall') }) {
           Text(this.accountTitle)
             .id('account_overview_title')
-            .fontSize($r('app.float.heading_font_size'))
+            .fontSize(17.5)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.primary_text'))
             .maxLines(2)
@@ -240,7 +239,7 @@ export struct AccountPage {
     }
     .id(testId)
     .layoutWeight(1)
-    .height(72)
+    .height(58)
     .backgroundColor(Color.Transparent)
     .borderRadius($r('app.float.card_radius'))
     .accessibilityText(accessibility)

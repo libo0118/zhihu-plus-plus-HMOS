@@ -2,23 +2,23 @@
   "float": [
     {
       "name": "display_font_size",
-      "value": "30fp"
+      "value": "24fp"
     },
     {
       "name": "heading_font_size",
-      "value": "20fp"
+      "value": "17fp"
     },
     {
       "name": "body_font_size",
-      "value": "16fp"
+      "value": "14.5fp"
     },
     {
       "name": "secondary_font_size",
-      "value": "14fp"
+      "value": "12.5fp"
     },
     {
       "name": "caption_font_size",
-      "value": "12fp"
+      "value": "11fp"
     },
     {
       "name": "page_padding",
@@ -34,19 +34,19 @@
     },
     {
       "name": "card_padding",
-      "value": "18vp"
+      "value": "13vp"
     },
     {
       "name": "card_radius",
-      "value": "16vp"
+      "value": "12vp"
     },
     {
       "name": "spacing_large",
-      "value": "24vp"
+      "value": "16vp"
     },
     {
       "name": "spacing_medium",
-      "value": "14vp"
+      "value": "10vp"
     },
     {
       "name": "spacing_small",

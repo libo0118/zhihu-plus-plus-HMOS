@@ -1,5 +1,6 @@
 import { AppDestination, AppDestinationName } from 'core';
 import {
+  AppearancePreferences,
   AppPreferencesStore,
   BlockedFeedHistoryStore,
   ContentBlockingMatcher,
@@ -13,6 +14,8 @@ import {
   ContentFilterRuntimeStore,
   ContentBlockingStrategy,
   ContentRepository,
+  defaultAppearancePreferences,
+  defaultExperiencePreferences,
   DefaultChannelFeedRepository,
   DefaultCollectionRepository,
   DefaultCommentRepository,
@@ -30,6 +33,7 @@ import {
   DefaultRecentFollowingUsersRepository,
   DefaultSearchRepository,
   DefaultOnlineHistoryRepository,
+  ExperiencePreferences,
   HttpRemoteHistorySource,
   RemoteReadStore,
   RemoteHistorySync,
@@ -169,6 +173,25 @@ struct Index {
   @State private peopleContentRepository?: PeopleContentRepository = undefined;
   @State private pinRepository?: PinRepository = undefined;
   @State private onlineHistoryRepository?: OnlineHistoryRepository = undefined;
+  /** 顶层底栏「历史」页专用在线历史仓库，与导航栈历史页及重建前的旧实例隔离取消边界。 */
+  @State private topLevelOnlineHistoryRepository?: OnlineHistoryRepository = undefined;
+  /** 顶层页签仓库工厂：底栏顺序变化触发 ZhihuHdsTabs 整棵重建时轮换全新实例，
+   * 避免旧页签 aboutToDisappear 调 repository.cancel() 误杀新页签刚发出的首屏请求。 */
+  private createHomeRepository: () => FeedRepository | undefined = (): FeedRepository | undefined => undefined;
+  private createFollowingRepository: () => ChannelFeedRepository | undefined =
+    (): ChannelFeedRepository | undefined => undefined;
+  private createFollowingRecommendRepository: () => ChannelFeedRepository | undefined =
+    (): ChannelFeedRepository | undefined => undefined;
+  private createFollowingUsersRepository: () => RecentFollowingUsersRepository | undefined =
+    (): RecentFollowingUsersRepository | undefined => undefined;
+  private createHotRepository: () => ChannelFeedRepository | undefined =
+    (): ChannelFeedRepository | undefined => undefined;
+  private createDailyRepository: () => ChannelFeedRepository | undefined =
+    (): ChannelFeedRepository | undefined => undefined;
+  private createOnlineHistoryRepository: () => OnlineHistoryRepository | undefined =
+    (): OnlineHistoryRepository | undefined => undefined;
+  private createCollectionRepository: () => CollectionRepository | undefined =
+    (): CollectionRepository | undefined => undefined;
   /** 阅读历史上云仓库：打开问题/回答/文章/想法时对齐上游 addReadHistory 上报。 */
   @State private readHistoryUploader?: ReadHistoryUploadRepository = undefined;
   /** 上次阅读上报仓库：首页点击 read、feed 曝光 touch（对齐上游 lastread/touch）。 */
@@ -216,14 +239,22 @@ struct Index {
       ContentBlockingStrategy.RULES_ONLY);
     sessionOwner.restoreDeferred().catch((_error: Error): void => {
     }).then(async (): Promise<void> => {
-      // 在 AppShell 和关注页挂载前恢复，避免异步读取覆盖用户刚做出的排序选择。
+      // 在 AppShell 和关注页挂载前恢复，避免异步读取覆盖用户刚做出的排序选择；
+      // 同时预载底栏顺序、启动页签与热榜紧凑样式，确保冷启动首帧即按最终顺序挂载、不触发二次重建。
       const followingTabIndex = await preferencesStore.loadFollowingFeedTabIndex()
         .catch((_error: Error): number => 0);
       const followingTimeOrder = await preferencesStore.loadFollowingTimeOrder()
         .catch((_error: Error): boolean => false);
+      const experiencePrefs: ExperiencePreferences = await preferencesStore.loadExperiencePreferences()
+        .catch((_error: Error): ExperiencePreferences => defaultExperiencePreferences());
+      const appearancePrefs: AppearancePreferences = await preferencesStore.loadAppearancePreferences()
+        .catch((_error: Error): AppearancePreferences => defaultAppearancePreferences());
       AppStorage.setOrCreate('followingSelectedTabIndex', followingTabIndex);
       AppStorage.setOrCreate('followingTabProgress', followingTabIndex);
       AppStorage.setOrCreate('followingTimeOrder', followingTimeOrder);
+      AppStorage.setOrCreate('bottomBarItems', experiencePrefs.bottomBarItems);
+      AppStorage.setOrCreate('startDestination', experiencePrefs.startDestination);
+      AppStorage.setOrCreate('hotListCompactStyle', appearancePrefs.hotListCompactStyle);
       this.session = session;
       this.openedContentStore = openedContentStore;
       this.blockingRuleStore = blockingRuleStore;
@@ -235,21 +266,36 @@ struct Index {
           const state = session.getState();
           return state.status === SessionStatus.AUTHENTICATED ? state.profile?.id ?? '' : '';
         }, preferencesStore);
-      this.homeRepository = new DefaultFeedRepository(new ZhihuHttpClient(session), homeBlockingMatcher,
-        preferencesStore, preferencesStore, new ZhihuMobileHttpClient(session), session, remoteHistory,
-        new DefaultContentRepository(new ZhihuHttpClient(session)));
+      this.createHomeRepository = (): FeedRepository => new DefaultFeedRepository(new ZhihuHttpClient(session),
+        homeBlockingMatcher, preferencesStore, preferencesStore, new ZhihuMobileHttpClient(session), session,
+        remoteHistory, new DefaultContentRepository(new ZhihuHttpClient(session)));
+      this.createFollowingRepository = (): ChannelFeedRepository =>
+        new DefaultChannelFeedRepository(new ZhihuHttpClient(session), blockingMatcher);
+      this.createFollowingRecommendRepository = (): ChannelFeedRepository =>
+        new DefaultChannelFeedRepository(new ZhihuHttpClient(session), blockingMatcher);
+      this.createFollowingUsersRepository = (): RecentFollowingUsersRepository =>
+        new DefaultRecentFollowingUsersRepository(new ZhihuHttpClient(session));
+      this.createHotRepository = (): ChannelFeedRepository => new DefaultChannelFeedRepository(
+        new ZhihuHttpClient(session), blockingMatcher, new ZhihuMobileHttpClient(session));
+      this.createDailyRepository = (): ChannelFeedRepository =>
+        new DefaultChannelFeedRepository(new ZhihuHttpClient(), blockingMatcher);
+      this.createOnlineHistoryRepository = (): OnlineHistoryRepository =>
+        new DefaultOnlineHistoryRepository(new ZhihuHttpClient(session), (): Promise<void> => remoteHistory.clear());
+      this.createCollectionRepository = (): CollectionRepository =>
+        new DefaultCollectionRepository(new ZhihuHttpClient(session));
+      this.homeRepository = this.createHomeRepository();
       // 最后一个参数 skipStartupCache=true：pending 必须拿到网络新页，否则会反复读到同一份快照。
       this.homePrefetchRepositoryFactory = (): FeedRepository => new DefaultFeedRepository(
         new ZhihuHttpClient(session), homeBlockingMatcher, preferencesStore, preferencesStore,
         new ZhihuMobileHttpClient(session), session, remoteHistory,
         new DefaultContentRepository(new ZhihuHttpClient(session)), true);
       this.searchRepository = new DefaultSearchRepository(new ZhihuHttpClient(session), blockingMatcher);
-      this.followingRepository = new DefaultChannelFeedRepository(new ZhihuHttpClient(session), blockingMatcher);
-      this.followingRecommendRepository = new DefaultChannelFeedRepository(new ZhihuHttpClient(session), blockingMatcher);
-      this.followingUsersRepository = new DefaultRecentFollowingUsersRepository(new ZhihuHttpClient(session));
-      this.hotRepository = new DefaultChannelFeedRepository(new ZhihuHttpClient(session), blockingMatcher);
+      this.followingRepository = this.createFollowingRepository();
+      this.followingRecommendRepository = this.createFollowingRecommendRepository();
+      this.followingUsersRepository = this.createFollowingUsersRepository();
+      this.hotRepository = this.createHotRepository();
       this.hotQuestionRepositoryFactory = (): ContentRepository => new DefaultContentRepository(new ZhihuHttpClient(session));
-      this.dailyRepository = new DefaultChannelFeedRepository(new ZhihuHttpClient(), blockingMatcher);
+      this.dailyRepository = this.createDailyRepository();
       this.dailyStoryRepository = new DefaultDailyStoryRepository(new ZhihuHttpClient());
       this.questionRepository = new DefaultContentRepository(new ZhihuHttpClient(session));
       this.videoRepository = new DefaultVideoRepository(new ZhihuHttpClient(session));
@@ -268,7 +314,7 @@ struct Index {
         (target: SegmentCommentTarget): CommentRepository | undefined =>
           new DefaultSegmentCommentRepository(target, new ZhihuHttpClient(session)),
         (): ChannelFeedRepository => new DefaultChannelFeedRepository(
-          new ZhihuHttpClient(session), blockingMatcher));
+          new ZhihuHttpClient(session), blockingMatcher, new ZhihuMobileHttpClient(session)));
       this.articleRepository = new DefaultContentRepository(new ZhihuHttpClient(session));
       this.continuousRepositoriesFactory = (): ContinuousAnswerRepositories => new ContinuousAnswerRepositories(session);
       this.peopleRepository = new DefaultPeopleRepository(new ZhihuHttpClient(session));
@@ -285,8 +331,8 @@ struct Index {
         preferencesStore: preferencesStore
       });
       this.pinLikeRepository = new DefaultPinLikeRepository(new ZhihuHttpClient(session));
-      this.onlineHistoryRepository = new DefaultOnlineHistoryRepository(new ZhihuHttpClient(session),
-        (): Promise<void> => remoteHistory.clear());
+      this.onlineHistoryRepository = this.createOnlineHistoryRepository();
+      this.topLevelOnlineHistoryRepository = this.createOnlineHistoryRepository();
       this.readHistoryUploader = new DefaultReadHistoryUploadRepository(new ZhihuHttpClient(session), session);
       this.lastReadTouchRepository = new DefaultLastReadTouchRepository(new ZhihuHttpClient(session), session);
       this.voteRepository = new DefaultVoteRepository(new ZhihuHttpClient(session));
@@ -294,7 +340,7 @@ struct Index {
       this.segmentReactionRepository = new DefaultSegmentReactionRepository(new ZhihuHttpClient(session));
       this.segmentCommentRepositoryHttpClient = new ZhihuHttpClient(session);
       this.followRepository = new DefaultFollowRepository(new ZhihuHttpClient(session));
-      this.collectionRepository = new DefaultCollectionRepository(new ZhihuHttpClient(session));
+      this.collectionRepository = this.createCollectionRepository();
       this.exportCollectionRepositoryFactory = (): CollectionRepository =>
         new DefaultCollectionRepository(new ZhihuHttpClient(session));
       this.exportContentRepositoryFactory = (): ContentRepository =>
@@ -318,6 +364,41 @@ struct Index {
     });
   }
 
+  private rotateTopLevelRepositories(): void {
+    const nextHome: FeedRepository | undefined = this.createHomeRepository();
+    if (nextHome !== undefined) {
+      this.homeRepository = nextHome;
+    }
+    const nextFollowing: ChannelFeedRepository | undefined = this.createFollowingRepository();
+    if (nextFollowing !== undefined) {
+      this.followingRepository = nextFollowing;
+    }
+    const nextFollowingRecommend: ChannelFeedRepository | undefined = this.createFollowingRecommendRepository();
+    if (nextFollowingRecommend !== undefined) {
+      this.followingRecommendRepository = nextFollowingRecommend;
+    }
+    const nextFollowingUsers: RecentFollowingUsersRepository | undefined = this.createFollowingUsersRepository();
+    if (nextFollowingUsers !== undefined) {
+      this.followingUsersRepository = nextFollowingUsers;
+    }
+    const nextHot: ChannelFeedRepository | undefined = this.createHotRepository();
+    if (nextHot !== undefined) {
+      this.hotRepository = nextHot;
+    }
+    const nextDaily: ChannelFeedRepository | undefined = this.createDailyRepository();
+    if (nextDaily !== undefined) {
+      this.dailyRepository = nextDaily;
+    }
+    const nextTopLevelOnlineHistory: OnlineHistoryRepository | undefined = this.createOnlineHistoryRepository();
+    if (nextTopLevelOnlineHistory !== undefined) {
+      this.topLevelOnlineHistoryRepository = nextTopLevelOnlineHistory;
+    }
+    const nextCollection: CollectionRepository | undefined = this.createCollectionRepository();
+    if (nextCollection !== undefined) {
+      this.collectionRepository = nextCollection;
+    }
+  }
+
   private dismissLaunch(): void {
     if (this.launchTimeout !== -1) {
       clearTimeout(this.launchTimeout);
@@ -335,6 +416,9 @@ struct Index {
       if (this.compositionReady) {
         AppShell({
           session: this.session,
+          onBottomBarOrderRebuild: (): void => {
+            this.rotateTopLevelRepositories();
+          },
           homeContent: (reloadToken: number, navigate: (destination: AppDestination) => void): void =>
             this.homeContent(reloadToken, navigate),
           followingContent: (reloadToken: number, navigate: (destination: AppDestination) => void,
@@ -795,7 +879,7 @@ struct Index {
     ReadHistoryPage({
       topLevel: topLevel,
       history: this.openedContentStore,
-      onlineHistory: this.onlineHistoryRepository,
+      onlineHistory: topLevel ? this.topLevelOnlineHistoryRepository : this.onlineHistoryRepository,
       session: this.session,
       onOpen: (target: ReadHistoryOpenTarget): void => {
         this.navigateReadHistoryTarget(navigate, target);

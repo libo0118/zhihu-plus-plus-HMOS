@@ -34,12 +34,12 @@ export class FeedCardPresentation {
 }
 
 /**
- * 摘要行数策略（与主页共用）：带图时让右侧文字按左侧大图高度铺满，
- * 多列卡宽收窄后减少行数；无图时单列三行、多列两行。
+ * 摘要行数策略（与主页共用）：带图时与右侧 96×64vp 紧凑缩略图高度协调，
+ * 1~2 列三行、3~4 列两行；无图时单列三行、多列两行。
  */
 export function feedCardExcerptMaxLines(showsThumbnail: boolean, columns: number): number {
   if (showsThumbnail) {
-    return columns > 2 ? 4 : 6;
+    return columns > 2 ? 2 : 3;
   }
   return columns > 1 ? 2 : 3;
 }

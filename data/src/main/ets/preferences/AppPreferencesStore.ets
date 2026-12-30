@@ -92,6 +92,7 @@ const SHOW_FEED_THUMBNAIL_KEY = 'showFeedThumbnail';
 const SHOW_REFRESH_FAB_KEY = 'showRefreshFab';
 const FEED_CARD_STYLE_KEY = 'feedCardStyle';
 const FEED_COLUMN_MODE_KEY = 'feedColumnMode';
+const HOT_LIST_COMPACT_STYLE_KEY = 'hotListCompactStyle';
 const FOLLOWING_FEED_TAB_INDEX_KEY = 'followingFeedTabIndex';
 const FOLLOWING_TIME_ORDER_KEY = 'followingTimeOrder';
 const DEVELOPER_MODE_KEY = 'developer';
@@ -164,6 +165,7 @@ export interface AppearancePreferences {
   showRefreshFab: boolean;
   feedCardStyle: FeedCardStyle;
   feedColumnMode: FeedColumnMode;
+  hotListCompactStyle: boolean;
 }
 
 /** 可拖动悬浮按钮的位置，坐标以按钮左上角相对页面可视域的 vp 值保存。 */
@@ -416,7 +418,8 @@ export function defaultAppearancePreferences(): AppearancePreferences {
     showFeedThumbnail: true,
     showRefreshFab: true,
     feedCardStyle: FeedCardStyle.DIVIDER,
-    feedColumnMode: FeedColumnMode.AUTO
+    feedColumnMode: FeedColumnMode.AUTO,
+    hotListCompactStyle: true
   };
 }
 
@@ -437,7 +440,8 @@ export function normalizeAppearancePreferences(value: AppearancePreferences): Ap
     showFeedThumbnail: value.showFeedThumbnail,
     showRefreshFab: value.showRefreshFab,
     feedCardStyle: decodeFeedCardStyle(value.feedCardStyle),
-    feedColumnMode: decodeFeedColumnMode(value.feedColumnMode)
+    feedColumnMode: decodeFeedColumnMode(value.feedColumnMode),
+    hotListCompactStyle: value.hotListCompactStyle !== false
   };
 }
 
@@ -1432,12 +1436,15 @@ export class AppPreferencesStore implements BlockingPreferencesGateway, Notifica
       const showRefreshFab = await store.get(SHOW_REFRESH_FAB_KEY, defaults.showRefreshFab);
       const feedCardStyle = await store.get(FEED_CARD_STYLE_KEY, defaults.feedCardStyle);
       const feedColumnMode = await store.get(FEED_COLUMN_MODE_KEY, defaults.feedColumnMode);
+      const hotListCompactStyle = await store.get(HOT_LIST_COMPACT_STYLE_KEY, defaults.hotListCompactStyle);
       return normalizeAppearancePreferences({
         fabOpacity: decodeFabOpacity(fabOpacity),
         showFeedThumbnail: typeof showFeedThumbnail === 'boolean' ? showFeedThumbnail : defaults.showFeedThumbnail,
         showRefreshFab: typeof showRefreshFab === 'boolean' ? showRefreshFab : defaults.showRefreshFab,
         feedCardStyle: decodeFeedCardStyle(feedCardStyle),
-        feedColumnMode: decodeFeedColumnMode(feedColumnMode)
+        feedColumnMode: decodeFeedColumnMode(feedColumnMode),
+        hotListCompactStyle: typeof hotListCompactStyle === 'boolean'
+          ? hotListCompactStyle : defaults.hotListCompactStyle
       });
     } catch (error) {
       if (error instanceof Error) {
@@ -1509,6 +1516,7 @@ export class AppPreferencesStore implements BlockingPreferencesGateway, Notifica
       await store.put(SHOW_REFRESH_FAB_KEY, value.showRefreshFab);
       await store.put(FEED_CARD_STYLE_KEY, value.feedCardStyle);
       await store.put(FEED_COLUMN_MODE_KEY, value.feedColumnMode);
+      await store.put(HOT_LIST_COMPACT_STYLE_KEY, value.hotListCompactStyle);
       await store.flush();
     } catch (error) {
       if (error instanceof Error) {

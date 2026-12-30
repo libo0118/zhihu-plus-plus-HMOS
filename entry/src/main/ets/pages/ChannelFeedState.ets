@@ -26,6 +26,8 @@ export interface ChannelFeedViewState {
   readonly canLoadMore: boolean;
   readonly requiresLogin: boolean;
   readonly errorMessage?: string;
+  readonly everyoneSeeingLoading?: boolean;
+  readonly everyoneSeeingError?: string;
 }
 
 export type ChannelFeedStateObserver = (state: ChannelFeedViewState) => void;
@@ -85,6 +87,13 @@ export class ChannelFeedController {
   private errorMessage?: string;
   private selectedDailyDate?: string;
   private followingTimeOrder: boolean = false;
+  /** 热榜底部「大家在看」独立分页状态：失败仅局部降级，绝不覆盖热榜主体。 */
+  private everyoneSeeingItems: Array<ChannelFeedItem> = [];
+  private everyoneSeeingCursor?: string;
+  private everyoneSeeingEnd: boolean = false;
+  private everyoneSeeingLoading: boolean = false;
+  private everyoneSeeingError?: string;
+  private everyoneSeeingStarted: boolean = false;
 
   constructor(source: ChannelFeedSource, repository: ChannelFeedRepository,
     observer: ChannelFeedStateObserver = (_state: ChannelFeedViewState): void => {
@@ -117,19 +126,35 @@ export class ChannelFeedController {
     this.generation += 1;
     this.refreshing = false;
     this.loadingMore = false;
+    if (this.everyoneSeeingLoading) {
+      this.everyoneSeeingLoading = false;
+      if (this.everyoneSeeingItems.length === 0 && !this.everyoneSeeingEnd) {
+        this.everyoneSeeingStarted = false;
+      }
+    }
     this.repository.cancel();
   }
 
   snapshot(): ChannelFeedViewState {
+    let combinedItems: Array<ChannelFeedItem>;
+    if (this.followingTimeOrder) {
+      combinedItems = mergeChannelFeedItems([], this.items, this.source);
+    } else if (this.source === ChannelFeedSource.HOT && this.everyoneSeeingItems.length > 0) {
+      combinedItems = this.items.concat(this.everyoneSeeingItems);
+    } else {
+      combinedItems = this.items.slice();
+    }
+    const canLoadMain = !this.paginationBlocked && this.hasNextPage();
     return {
       phase: this.phase,
-      items: this.followingTimeOrder
-        ? mergeChannelFeedItems([], this.items, this.source) : this.items.slice(),
+      items: combinedItems,
       refreshing: this.refreshing,
-      loadingMore: this.loadingMore,
-      canLoadMore: !this.paginationBlocked && this.hasNextPage(),
+      loadingMore: this.loadingMore || this.everyoneSeeingLoading,
+      canLoadMore: canLoadMain || this.canLoadEveryoneSeeing(),
       requiresLogin: this.requiresLogin,
-      errorMessage: this.errorMessage
+      errorMessage: this.errorMessage,
+      everyoneSeeingLoading: this.everyoneSeeingLoading,
+      everyoneSeeingError: this.everyoneSeeingError
     };
   }
 
@@ -162,10 +187,12 @@ export class ChannelFeedController {
     if (!this.active) {
       return Promise.resolve();
     }
-    if (this.refreshing || this.loadingMore || this.phase === ChannelFeedPhase.INITIAL_LOADING) {
+    if (this.refreshing || this.loadingMore || this.everyoneSeeingLoading ||
+      this.phase === ChannelFeedPhase.INITIAL_LOADING) {
       this.generation += 1;
       this.refreshing = false;
       this.loadingMore = false;
+      this.everyoneSeeingLoading = false;
       this.repository.cancel();
     }
     return this.loadFirstPage(this.items.length > 0);
@@ -176,10 +203,22 @@ export class ChannelFeedController {
       this.paginationBlocked = false;
       return this.loadMore();
     }
+    if (this.everyoneSeeingError !== undefined && this.errorMessage === undefined) {
+      return this.retryEveryoneSeeing();
+    }
     if (this.selectedDailyDate !== undefined) {
       return this.loadDate(this.selectedDailyDate);
     }
     return this.refresh();
+  }
+
+  retryEveryoneSeeing(): Promise<void> {
+    if (!this.active || this.source !== ChannelFeedSource.HOT || !this.reachedEnd || this.items.length === 0 ||
+      this.everyoneSeeingEnd || this.everyoneSeeingLoading || this.refreshing) {
+      return Promise.resolve();
+    }
+    this.everyoneSeeingError = undefined;
+    return this.loadEveryoneSeeingMore();
   }
 
   /** 以用户选择的日期重建日报列表，保留普通分页与日期跳转的状态边界。 */
@@ -204,12 +243,26 @@ export class ChannelFeedController {
     }
     this.items = this.items.filter((item: ChannelFeedItem): boolean =>
       channelFeedItemIdentity(item) !== identity);
-    this.phase = this.items.length > 0 ? ChannelFeedPhase.READY : ChannelFeedPhase.EMPTY;
+    if (this.everyoneSeeingItems.length > 0) {
+      this.everyoneSeeingItems = this.everyoneSeeingItems.filter((item: ChannelFeedItem): boolean =>
+        channelFeedItemIdentity(item) !== identity);
+    }
+    this.phase = this.items.length > 0 || this.everyoneSeeingItems.length > 0
+      ? ChannelFeedPhase.READY : ChannelFeedPhase.EMPTY;
     this.emit();
   }
 
   async loadMore(): Promise<void> {
-    if (!this.active || this.refreshing || this.loadingMore || this.paginationBlocked || !this.hasNextPage()) {
+    if (!this.active || this.refreshing || this.loadingMore) {
+      return;
+    }
+    if (!this.hasNextPage()) {
+      if (this.canLoadEveryoneSeeing()) {
+        await this.loadEveryoneSeeingMore();
+      }
+      return;
+    }
+    if (this.paginationBlocked) {
       return;
     }
     const cursor = this.nextCursor;
@@ -223,6 +276,7 @@ export class ChannelFeedController {
     this.requiresLogin = false;
     this.errorMessage = undefined;
     this.emit();
+    let shouldAutoStartEveryoneSeeing = false;
     try {
       const page = await this.repository.loadPage(this.source, cursor);
       if (!this.isCurrent(generation)) {
@@ -232,6 +286,7 @@ export class ChannelFeedController {
       this.applyCursor(page);
       this.phase = this.items.length > 0 ? ChannelFeedPhase.READY : ChannelFeedPhase.EMPTY;
       this.retryLoadMore = this.items.length === 0 && this.hasNextPage();
+      shouldAutoStartEveryoneSeeing = this.canAutoStartEveryoneSeeing();
     } catch (error) {
       if (!this.isCurrent(generation)) {
         return;
@@ -243,13 +298,21 @@ export class ChannelFeedController {
     } finally {
       if (this.isCurrent(generation)) {
         this.loadingMore = false;
-        this.emit();
+        if (shouldAutoStartEveryoneSeeing) {
+          this.startEveryoneSeeingIfSupported(generation);
+        } else {
+          this.emit();
+        }
       }
     }
   }
 
   private async loadFirstPage(keepVisibleItems: boolean, cursor?: string, reset: boolean = false): Promise<void> {
     this.selectedDailyDate = this.source === ChannelFeedSource.DAILY ? cursor : undefined;
+    if (this.everyoneSeeingLoading) {
+      this.everyoneSeeingLoading = false;
+      this.repository.cancel();
+    }
     const generation = ++this.generation;
     this.refreshing = keepVisibleItems;
     this.loadingMore = false;
@@ -259,17 +322,21 @@ export class ChannelFeedController {
     this.errorMessage = undefined;
     if (!keepVisibleItems) {
       this.phase = ChannelFeedPhase.INITIAL_LOADING;
+      this.resetEveryoneSeeing();
     }
     this.emit();
+    let shouldAutoStartEveryoneSeeing = false;
     try {
       const page = await this.repository.loadPage(this.source, cursor, reset);
       if (!this.isCurrent(generation)) {
         return;
       }
       this.items = mergeChannelFeedItems([], page.items);
+      this.resetEveryoneSeeing();
       this.applyCursor(page);
       this.phase = this.items.length > 0 ? ChannelFeedPhase.READY : ChannelFeedPhase.EMPTY;
       this.retryLoadMore = this.items.length === 0 && this.hasNextPage();
+      shouldAutoStartEveryoneSeeing = this.canAutoStartEveryoneSeeing();
     } catch (error) {
       if (!this.isCurrent(generation)) {
         return;
@@ -279,9 +346,114 @@ export class ChannelFeedController {
     } finally {
       if (this.isCurrent(generation)) {
         this.refreshing = false;
+        if (shouldAutoStartEveryoneSeeing) {
+          this.startEveryoneSeeingIfSupported(generation);
+        } else {
+          this.emit();
+        }
+      }
+    }
+  }
+
+  private startEveryoneSeeingIfSupported(generation: number): void {
+    const pendingPage = this.repository.loadEveryoneSeeingPage?.(undefined);
+    if (pendingPage === undefined) {
+      this.everyoneSeeingEnd = true;
+      this.emit();
+      return;
+    }
+    // 不提前 emit：直接进入 consumeEveryoneSeeingPage 先置 everyoneSeeingLoading=true 再统一广播，
+    // 防止宽屏或过滤后内容不足一屏时 applyState->maybeFillViewport() 同步重入 loadMore() 撞单飞 BUSY。
+    void this.consumeEveryoneSeeingPage(pendingPage, generation);
+  }
+
+  private async loadEveryoneSeeingMore(): Promise<void> {
+    if (!this.active || this.source !== ChannelFeedSource.HOT || this.refreshing || this.loadingMore ||
+      this.everyoneSeeingLoading || this.everyoneSeeingEnd || !this.reachedEnd || this.items.length === 0) {
+      return;
+    }
+    const generation = this.generation;
+    const cursor = this.everyoneSeeingStarted ? this.everyoneSeeingCursor : undefined;
+    if (this.everyoneSeeingStarted && (cursor === undefined || cursor.length === 0)) {
+      this.everyoneSeeingEnd = true;
+      this.emit();
+      return;
+    }
+    const pendingPage = this.repository.loadEveryoneSeeingPage?.(cursor);
+    if (pendingPage === undefined) {
+      this.everyoneSeeingEnd = true;
+      this.emit();
+      return;
+    }
+    await this.consumeEveryoneSeeingPage(pendingPage, generation);
+  }
+
+  private async consumeEveryoneSeeingPage(pendingPage: Promise<ChannelFeedPage>, generation: number): Promise<void> {
+    this.everyoneSeeingLoading = true;
+    this.everyoneSeeingError = undefined;
+    this.emit();
+    try {
+      const page = await pendingPage;
+      if (!this.isCurrent(generation)) {
+        return;
+      }
+      this.everyoneSeeingStarted = true;
+      const existingIdentities: Set<string> = new Set<string>();
+      this.items.forEach((item: ChannelFeedItem): void => {
+        existingIdentities.add(channelFeedItemIdentity(item));
+      });
+      this.everyoneSeeingItems.forEach((item: ChannelFeedItem): void => {
+        existingIdentities.add(channelFeedItemIdentity(item));
+      });
+      const incoming = page.items.filter((item: ChannelFeedItem): boolean => {
+        const identity = channelFeedItemIdentity(item);
+        if (existingIdentities.has(identity)) {
+          return false;
+        }
+        existingIdentities.add(identity);
+        return true;
+      });
+      this.everyoneSeeingItems = this.everyoneSeeingItems.concat(incoming);
+      this.everyoneSeeingCursor = page.cursor.next;
+      this.everyoneSeeingEnd = page.cursor.isEnd || page.cursor.next === undefined || page.cursor.next.length === 0;
+    } catch (_error) {
+      if (!this.isCurrent(generation)) {
+        return;
+      }
+      // 大家在看失败仅局部降级并支持底部重试，绝不修改 errorMessage 或覆盖已加载的热榜 50 条。
+      this.everyoneSeeingError = this.everyoneSeeingItems.length > 0
+        ? '加载更多失败，请重试' : '「大家在看」加载失败，请重试';
+    } finally {
+      if (this.isCurrent(generation)) {
+        this.everyoneSeeingLoading = false;
         this.emit();
       }
     }
+  }
+
+  private resetEveryoneSeeing(): void {
+    this.everyoneSeeingItems = [];
+    this.everyoneSeeingCursor = undefined;
+    this.everyoneSeeingEnd = false;
+    this.everyoneSeeingLoading = false;
+    this.everyoneSeeingError = undefined;
+    this.everyoneSeeingStarted = false;
+  }
+
+  private canAutoStartEveryoneSeeing(): boolean {
+    return this.source === ChannelFeedSource.HOT && this.reachedEnd && this.items.length > 0 &&
+      !this.everyoneSeeingStarted && !this.everyoneSeeingEnd && !this.everyoneSeeingLoading;
+  }
+
+  private canLoadEveryoneSeeing(): boolean {
+    if (this.source !== ChannelFeedSource.HOT || !this.reachedEnd || this.items.length === 0 ||
+      this.everyoneSeeingEnd || this.everyoneSeeingError !== undefined) {
+      return false;
+    }
+    if (!this.everyoneSeeingStarted) {
+      return true;
+    }
+    return this.everyoneSeeingCursor !== undefined && this.everyoneSeeingCursor.length > 0;
   }
 
   private applyCursor(page: ChannelFeedPage): void {

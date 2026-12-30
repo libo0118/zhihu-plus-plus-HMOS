@@ -37,6 +37,7 @@ export enum FeedRenderKind {
   UPDATE_ANNOUNCEMENT,
   TOP_CONTENT,
   DATE_HEADING,
+  SECTION_HEADING,
   CONTENT,
   DAILY_STORY,
   LOADING_FOOTER,
@@ -54,6 +55,8 @@ export interface FeedRenderItem {
   itemIndex: number;
   /** 日期通栏项的日期串（yyyyMMdd）。 */
   date: string;
+  /** 分区标题通栏项的展示标题（如热榜底部的「大家在看」）。 */
+  title?: string;
 }
 
 export function feedRenderChrome(key: string, kind: FeedRenderKind): FeedRenderItem {
@@ -70,6 +73,10 @@ export function feedRenderDailyStory(key: string, itemIndex: number, payload: Ob
 
 export function feedRenderDateHeading(key: string, itemIndex: number, date: string): FeedRenderItem {
   return { key: key, kind: FeedRenderKind.DATE_HEADING, itemIndex: itemIndex, date: date };
+}
+
+export function feedRenderSectionHeading(key: string, itemIndex: number, title: string): FeedRenderItem {
+  return { key: key, kind: FeedRenderKind.SECTION_HEADING, itemIndex: itemIndex, date: '', title: title };
 }
 
 /**

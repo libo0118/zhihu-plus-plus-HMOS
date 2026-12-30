@@ -306,7 +306,7 @@ export struct SettingsHomePage {
   @Builder
   private masterPane() {
     Scroll() {
-      Column({ space: 24 }) {
+      Column({ space: 14 }) {
         this.searchBox()
         if (this.hasQuery()) {
           this.searchResultsSection()
@@ -343,7 +343,7 @@ export struct SettingsHomePage {
       TextInput({ text: this.searchQuery, placeholder: '搜索设置' })
         .id('settings_home_search')
         .layoutWeight(1)
-        .height(44)
+        .height(38)
         .onChange((value: string): void => {
           this.searchQuery = value;
         })
@@ -354,8 +354,8 @@ export struct SettingsHomePage {
             .fontColor([$r('app.color.secondary_text')])
         }
         .id('settings_search_clear')
-        .width(44)
-        .height(44)
+        .width(38)
+        .height(38)
         .padding(0)
         .backgroundColor(Color.Transparent)
         .accessibilityText('清空设置搜索')
@@ -497,7 +497,7 @@ export struct SettingsHomePage {
       Button(this.logoutBusy ? '正在退出…' : '退出登录')
         .id('account_logout')
         .width('100%')
-        .height(52)
+        .height(44)
         .fontSize($r('app.float.body_font_size'))
         .fontColor($r('app.color.error_text'))
         .backgroundColor($r('app.color.control_background'))

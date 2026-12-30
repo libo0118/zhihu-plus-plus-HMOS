@@ -149,6 +149,7 @@ export struct AppearanceSettingsPage {
   @StorageProp('showRefreshFab') private showRefreshFab: boolean = true;
   @StorageProp('feedCardStyle') private feedCardStyle: string = FeedCardStyle.DIVIDER;
   @StorageProp('feedColumnMode') private feedColumnMode: string = FeedColumnMode.AUTO;
+  @StorageProp('hotListCompactStyle') private hotListCompactStyle: boolean = true;
   @StorageProp('answerDoubleTapAction') private answerDoubleTapAction: AnswerDoubleTapAction =
     AnswerDoubleTapAction.ASK;
   @StorageProp('titleAutoHide') private titleAutoHide: boolean = false;
@@ -261,7 +262,8 @@ export struct AppearanceSettingsPage {
               value: this.fabOpacity, min: 10, max: 100, step: 5,
               testId: 'appearance_fab_opacity', showSteps: false,
               onChange: (value: number): void => {
-                this.updateAppearance(value, this.showFeedThumbnail, this.showRefreshFab, this.feedCardStyleValue(), this.feedColumnModeValue());
+                this.updateAppearance(value, this.showFeedThumbnail, this.showRefreshFab,
+                  this.feedCardStyleValue(), this.feedColumnModeValue(), this.hotListCompactStyle);
               }
             })
           }
@@ -319,12 +321,20 @@ export struct AppearanceSettingsPage {
         Column() {
             this.switchSetting('显示信息流缩略图', '在有封面信息时显示内容缩略图', this.showFeedThumbnail,
               'appearance_feed_thumbnail', (value: boolean): void => {
-                this.updateAppearance(this.fabOpacity, value, this.showRefreshFab, this.feedCardStyleValue(), this.feedColumnModeValue());
+                this.updateAppearance(this.fabOpacity, value, this.showRefreshFab,
+                  this.feedCardStyleValue(), this.feedColumnModeValue(), this.hotListCompactStyle);
               })
             Divider().color($r('app.color.divider_color'))
             this.switchSetting('显示刷新悬浮按钮', '在信息流右下角显示快捷刷新按钮', this.showRefreshFab,
               'appearance_refresh_fab', (value: boolean): void => {
-                this.updateAppearance(this.fabOpacity, this.showFeedThumbnail, value, this.feedCardStyleValue(), this.feedColumnModeValue());
+                this.updateAppearance(this.fabOpacity, this.showFeedThumbnail, value,
+                  this.feedCardStyleValue(), this.feedColumnModeValue(), this.hotListCompactStyle);
+              })
+            Divider().color($r('app.color.divider_color'))
+            this.switchSetting('热榜紧凑样式', '对齐官方知乎热榜样式，左侧序号+右侧小图；关闭恢复原版大卡片摘要',
+              this.hotListCompactStyle, 'appearance_hot_list_compact_style', (value: boolean): void => {
+                this.updateAppearance(this.fabOpacity, this.showFeedThumbnail, this.showRefreshFab,
+                  this.feedCardStyleValue(), this.feedColumnModeValue(), value);
               })
             Divider().color($r('app.color.divider_color'))
             this.selectSetting('列表样式', '应用于信息流、问题回答、用户主页、搜索、收藏、历史、消息、“我的”与设置列表；卡片使用圆角表面，分割线使用细线分隔条目。',
@@ -1082,7 +1092,7 @@ export struct AppearanceSettingsPage {
   private updateFeedColumnMode(index: number): void {
     if (index >= 0 && index < FEED_COLUMN_MODES.length) {
       this.updateAppearance(this.fabOpacity, this.showFeedThumbnail, this.showRefreshFab,
-        this.feedCardStyleValue(), FEED_COLUMN_MODES[index]);
+        this.feedCardStyleValue(), FEED_COLUMN_MODES[index], this.hotListCompactStyle);
     }
   }
 
@@ -1096,9 +1106,11 @@ export struct AppearanceSettingsPage {
 
   private updateFeedCardStyle(index: number): void {
     if (index === 0) {
-      this.updateAppearance(this.fabOpacity, this.showFeedThumbnail, this.showRefreshFab, FeedCardStyle.CARD, this.feedColumnModeValue());
+      this.updateAppearance(this.fabOpacity, this.showFeedThumbnail, this.showRefreshFab,
+        FeedCardStyle.CARD, this.feedColumnModeValue(), this.hotListCompactStyle);
     } else if (index === 1) {
-      this.updateAppearance(this.fabOpacity, this.showFeedThumbnail, this.showRefreshFab, FeedCardStyle.DIVIDER, this.feedColumnModeValue());
+      this.updateAppearance(this.fabOpacity, this.showFeedThumbnail, this.showRefreshFab,
+        FeedCardStyle.DIVIDER, this.feedColumnModeValue(), this.hotListCompactStyle);
     }
   }
 
@@ -1210,7 +1222,7 @@ export struct AppearanceSettingsPage {
     if (key === 'Following') return '关注';
     if (key === 'Hot') return '热榜';
     if (key === 'Daily') return '日报';
-    if (key === 'ReadHistory') return '浏览记录';
+    if (key === 'ReadHistory') return '历史';
     if (key === 'Collections') return '收藏夹';
     if (key === 'Settings') return '我的';
     return '首页';
@@ -1438,19 +1450,22 @@ export struct AppearanceSettingsPage {
   }
 
   private updateAppearance(fabOpacity: number, showFeedThumbnail: boolean, showRefreshFab: boolean,
-    feedCardStyle: FeedCardStyle, feedColumnMode: FeedColumnMode): void {
+    feedCardStyle: FeedCardStyle, feedColumnMode: FeedColumnMode,
+    hotListCompactStyle: boolean = this.hotListCompactStyle): void {
     const value: AppearancePreferences = normalizeAppearancePreferences({
       fabOpacity: fabOpacity,
       showFeedThumbnail: showFeedThumbnail,
       showRefreshFab: showRefreshFab,
       feedCardStyle: feedCardStyle,
-      feedColumnMode: feedColumnMode
+      feedColumnMode: feedColumnMode,
+      hotListCompactStyle: hotListCompactStyle
     });
     AppStorage.setOrCreate('fabOpacity', value.fabOpacity);
     AppStorage.setOrCreate('showFeedThumbnail', value.showFeedThumbnail);
     AppStorage.setOrCreate('showRefreshFab', value.showRefreshFab);
     AppStorage.setOrCreate('feedCardStyle', value.feedCardStyle);
     AppStorage.setOrCreate('feedColumnMode', value.feedColumnMode);
+    AppStorage.setOrCreate('hotListCompactStyle', value.hotListCompactStyle);
     void this.store?.saveAppearancePreferences(value).then((): void => {
       this.statusMessage = '';
     }).catch((_error: Object): void => {

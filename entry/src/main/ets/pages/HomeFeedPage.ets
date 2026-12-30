@@ -649,7 +649,7 @@ export struct HomeFeedPage {
     }
     .id(`home_feed_block_${item.target.kind}_${item.target.id}`)
     .width(32)
-    .height(32)
+    .height(28)
     .padding(0)
     .backgroundColor(Color.Transparent)
     .enabled(!this.blockingBusy && !this.resolvingMenuAuthor)

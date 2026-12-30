@@ -93,8 +93,13 @@ import {
   topLevelScrollRegistry
 } from './TopLevelScrollRegistry';
 import {
+  BottomBarOrderTransition,
+  bottomBarOrderSignature,
+  decodeBottomBarOrder,
+  resolveBottomBarOrderTransition,
   TopLevelTab,
-  topLevelTabForDestination
+  topLevelTabForDestination,
+  topLevelTabFromPreference
 } from './TopLevelTabs';
 import { DividerShowType, hdsMaterial, HdsNavDestination, HdsNavigation, HdsNavigationAttribute, HdsNavigationTitleMode, HdsTabsController,
   HdsNavigationTitle, HdsNavigationMenuContentOptions, HdsNavigationMenuItemOptions } from '@kit.UIDesignKit';
@@ -219,6 +224,9 @@ export struct AppShell {
   @BuilderParam continuousAnswerContent: (questionId: string, answerId: string | undefined,
     sort: string | undefined, navigate: (destination: AppDestination) => void,
     onBack: () => void) => void = this.emptyPage;
+  /** 底栏顺序变更触发 ZhihuHdsTabs 整棵重建前通知宿主轮换顶层页签仓库，隔离旧页销毁取消与新页首屏加载。 */
+  onBottomBarOrderRebuild: () => void = (): void => {
+  };
   @BuilderParam databaseProbeContent: (onBack: () => void) => void = this.emptyProbe;
   @BuilderParam deepLinkProbeContent: (onBack: () => void) => void = this.emptyProbe;
   @BuilderParam qrScanProbeContent: (onBack: () => void) => void = this.emptyProbe;
@@ -315,8 +323,8 @@ export struct AppShell {
   @Provide('channelFeedInteractionBridge') private channelFeedInteractionBridge: ChannelFeedInteractionBridge =
     new ChannelFeedInteractionBridge();
   @State @Watch('onTopLevelTabIndexChanged') private topLevelTabIndex: number = TopLevelTab.HOME;
-  @State private bottomBarOrder: number[] = [TopLevelTab.HOME, TopLevelTab.FOLLOWING,
-    TopLevelTab.HOT, TopLevelTab.DAILY, TopLevelTab.ACCOUNT];
+  @State private bottomBarOrder: number[] = decodeBottomBarOrder(
+    AppStorage.get<string>('bottomBarItems') ?? 'Home,Following,Hot,Daily,Settings');
   @StorageProp('bottomBarItems') @Watch('onBottomBarItemsChanged') private bottomBarItems: string =
     'Home,Following,Hot,Daily,Settings';
   @StorageProp('tapToRefresh') private tapToRefresh: boolean = true;
@@ -341,7 +349,8 @@ export struct AppShell {
   @StorageProp('immersiveMaterialSupport') private immersiveMaterialSupport: string =
     ImmersiveMaterialSupportState.UNKNOWN;
   private startDestinationApplied: boolean = false;
-  private readonly tabsController: HdsTabsController = new HdsTabsController();
+  private tabsController: HdsTabsController = new HdsTabsController();
+  private suppressTabsControllerSync: boolean = false;
   @Provide('appPathStack') pathStack: NavPathStack = new NavPathStack();
   private unsubscribeStartupDestination: (() => void) | undefined = undefined;
   private readonly themeOperationGuard: LatestOperationGuard = new LatestOperationGuard();
@@ -415,6 +424,23 @@ export struct AppShell {
     // 预加载优化默认开启：先按默认值落地，偏好读回后由 @Watch 纠正。
     this.applyPreloadOptimizationSetting();
     applyPreloadCacheBudget(this.preloadCacheBudget);
+    // 首帧挂载前优先消费 Index.ets 预载的底栏顺序与启动页签，避免冷启动先挂默认顺序再异步重建整棵 HdsTabs。
+    const preloadedBottomBarItems: string | undefined = AppStorage.get<string>('bottomBarItems');
+    if (preloadedBottomBarItems !== undefined) {
+      this.bottomBarOrder = decodeBottomBarOrder(preloadedBottomBarItems);
+    }
+    const preloadedStartDestination: string | undefined = AppStorage.get<string>('startDestination');
+    if (preloadedStartDestination !== undefined && !this.startDestinationApplied) {
+      this.startDestinationApplied = true;
+      const startTab: TopLevelTab = topLevelTabFromPreference(preloadedStartDestination);
+      const startDisplayIndex: number = this.bottomBarOrder.indexOf(startTab);
+      this.suppressTabsControllerSync = true;
+      try {
+        this.topLevelTabIndex = startDisplayIndex >= 0 ? startDisplayIndex : 0;
+      } finally {
+        this.suppressTabsControllerSync = false;
+      }
+    }
     topLevelScrollRegistry.register(SETTINGS_SCROLL_KEY, this.settingsScroller);
     this.refreshTabScrollerBindings();
     // 主题恢复完成前先按跟随系统广播（EntryAbility.onConfigurationUpdate 依赖该键判断是否联动公式换色）。
@@ -1413,76 +1439,80 @@ export struct AppShell {
   build() {
     Stack() {
       HdsNavigation(this.pathStack) {
-        ZhihuHdsTabs({
-          currentIndex: $topLevelTabIndex,
-          controller: this.tabsController,
-          onTabDoubleTap: (index: number): void => {
-            // 双击页签刷新对应 feed（“我的”除外）；跨页面信号经 AppStorage 广播。
-            // 先广播回到顶部、再广播刷新：滑动数据时双击也按“先回顶 → 再刷新”执行。
-            const tab = this.tabAtDisplayIndex(index);
-            if (tab < TopLevelTab.HOME || tab > TopLevelTab.DAILY) {
-              return;
-            }
-            AppStorage.setOrCreate('tabScrollTopTabIndex', tab);
-            AppStorage.setOrCreate('tabScrollTopTick', (AppStorage.get<number>('tabScrollTopTick') ?? 0) + 1);
-            // 先写目标页签再自增 tick：@Watch 在 tick 写入时同步触发，顺序反了会读到上一次的目标页签。
-            AppStorage.setOrCreate('tabRefreshTabIndex', tab);
-            const nextTick = (AppStorage.get<number>('tabRefreshTick') ?? 0) + 1;
-            AppStorage.setOrCreate('tabRefreshTick', nextTick);
-          },
-          onCurrentTabTap: (index: number): void => {
-            const tab = this.tabAtDisplayIndex(index);
-            if (!this.tapToRefresh || tab < TopLevelTab.HOME || tab > TopLevelTab.DAILY) {
-              return;
-            }
-            AppStorage.setOrCreate('tabScrollTopTabIndex', tab);
-            AppStorage.setOrCreate('tabScrollTopTick', (AppStorage.get<number>('tabScrollTopTick') ?? 0) + 1);
-          }
-        }) {
-          // 页签必须经 ForEach（key=tab 值）生成：@Builder 按值传参在 HdsTabs 的
-          // TabContent 构建树下不会触发已挂载子组件更新，写死槽位会让“底部栏项目与顺序”
-          // 实时变更后 TabContent 属性（id/tabBar）刷新但内容仍是旧顺序的页面。
-          ForEach(this.bottomBarOrder, (tab: number): void => {
-            TabContent() {
-              // 每个页签一套独立 HdsNavigation 顶栏：滚动模糊状态跟着自己的容器走，
-              // 互不继承（对齐华为原生应用的分页表现）。
-              HdsNavigation() {
-                this.topLevelTabPage(tab as TopLevelTab)
+        // 顺序变化时按签名整棵重建 ZhihuHdsTabs，彻底清空 HdsTabs/BottomTabBarStyle
+        // 对 SymbolGlyphModifier 图标槽位的残留缓存，避免重排或冷启动恢复后图标与文字错位。
+        ForEach([bottomBarOrderSignature(this.bottomBarOrder)], (_orderKey: string): void => {
+          ZhihuHdsTabs({
+            currentIndex: $topLevelTabIndex,
+            controller: this.tabsController,
+            onTabDoubleTap: (index: number): void => {
+              // 双击页签刷新对应 feed（“我的”除外）；跨页面信号经 AppStorage 广播。
+              // 先广播回到顶部、再广播刷新：滑动数据时双击也按“先回顶 → 再刷新”执行。
+              const tab = this.tabAtDisplayIndex(index);
+              if (tab < TopLevelTab.HOME || tab > TopLevelTab.DAILY) {
+                return;
               }
-              .titleBar({
-                // 对齐华为原生应用的沉浸光感标题栏：支持 IMMERSIVE 材质的设备走材质 + 渐变模糊，
-                // 不支持的设备（含模拟器）降级为均匀模糊 + 半透明底；两条路径让位一致。
-                style: getRootChromeTitleBarStyle(this.immersiveMaterialMode(),
-                  this.immersiveMaterialSupportState()),
-                avoidLayoutSafeArea: true,
-                content: {
-                  title: this.rootNativeTitle(tab as TopLevelTab),
-                  menu: this.rootNativeMenu(tab as TopLevelTab),
-                  stackBuilder: (): void => this.rootTitleBarContent(),
-                  divider: { showType: DividerShowType.OFF }
-                }
-              })
-              .titleMode(HdsNavigationTitleMode.MINI)
-              .hideBackButton(true)
-              // “我的”页不再使用顶部标题栏：设置入口移入页面内容（“扫码登录电脑端”下方）。
-              .hideTitleBar((tab as TopLevelTab) === TopLevelTab.ACCOUNT)
-              .mode(NavigationMode.Stack)
-              .monopolizeEvents(false)
-              // 只绑定本页签自己的滚动容器（未挂载时为空，容器 onAppear 登记后补上）。
-              .bindToScrollable(this.tabScrollerBinding(tab))
-              .backgroundColor($r('app.color.page_background'))
-              .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-              // 顶栏透明后模糊层只跟随标题栏自身区域；TOP 也纳入 ignoreLayoutSafeArea 后，
-              // 模糊才继续铺到状态栏区域（官方问答口径），否则状态栏那段内容不模糊。
-              .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM],
-                [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-              .systemBarStyle({ statusBarContentColor: this.systemBarContentColor },
-                { statusBarContentColor: this.systemBarContentColor })
+              AppStorage.setOrCreate('tabScrollTopTabIndex', tab);
+              AppStorage.setOrCreate('tabScrollTopTick', (AppStorage.get<number>('tabScrollTopTick') ?? 0) + 1);
+              // 先写目标页签再自增 tick：@Watch 在 tick 写入时同步触发，顺序反了会读到上一次的目标页签。
+              AppStorage.setOrCreate('tabRefreshTabIndex', tab);
+              const nextTick = (AppStorage.get<number>('tabRefreshTick') ?? 0) + 1;
+              AppStorage.setOrCreate('tabRefreshTick', nextTick);
+            },
+            onCurrentTabTap: (index: number): void => {
+              const tab = this.tabAtDisplayIndex(index);
+              if (!this.tapToRefresh || tab < TopLevelTab.HOME || tab > TopLevelTab.DAILY) {
+                return;
+              }
+              AppStorage.setOrCreate('tabScrollTopTabIndex', tab);
+              AppStorage.setOrCreate('tabScrollTopTick', (AppStorage.get<number>('tabScrollTopTick') ?? 0) + 1);
             }
-            .id(`top_level_${this.tabKey(tab as TopLevelTab)}_content`)
-            .tabBar(this.topLevelTabBarStyle(tab as TopLevelTab))
-          }, (tab: number): string => `${tab}`)
-        }
+          }) {
+            // 页签必须经 ForEach（key=tab 值）生成：@Builder 按值传参在 HdsTabs 的
+            // TabContent 构建树下不会触发已挂载子组件更新，写死槽位会让“底部栏项目与顺序”
+            // 实时变更后 TabContent 属性（id/tabBar）刷新但内容仍是旧顺序的页面。
+            ForEach(this.bottomBarOrder, (tab: number): void => {
+              TabContent() {
+                // 每个页签一套独立 HdsNavigation 顶栏：滚动模糊状态跟着自己的容器走，
+                // 互不继承（对齐华为原生应用的分页表现）。
+                HdsNavigation() {
+                  this.topLevelTabPage(tab as TopLevelTab)
+                }
+                .titleBar({
+                  // 对齐华为原生应用的沉浸光感标题栏：支持 IMMERSIVE 材质的设备走材质 + 渐变模糊，
+                  // 不支持的设备（含模拟器）降级为均匀模糊 + 半透明底；两条路径让位一致。
+                  style: getRootChromeTitleBarStyle(this.immersiveMaterialMode(),
+                    this.immersiveMaterialSupportState()),
+                  avoidLayoutSafeArea: true,
+                  content: {
+                    title: this.rootNativeTitle(tab as TopLevelTab),
+                    menu: this.rootNativeMenu(tab as TopLevelTab),
+                    stackBuilder: (): void => this.rootTitleBarContent(),
+                    divider: { showType: DividerShowType.OFF }
+                  }
+                })
+                .titleMode(HdsNavigationTitleMode.MINI)
+                .hideBackButton(true)
+                // “我的”页不再使用顶部标题栏：设置入口移入页面内容（“扫码登录电脑端”下方）。
+                .hideTitleBar((tab as TopLevelTab) === TopLevelTab.ACCOUNT)
+                .mode(NavigationMode.Stack)
+                .monopolizeEvents(false)
+                // 只绑定本页签自己的滚动容器（未挂载时为空，容器 onAppear 登记后补上）。
+                .bindToScrollable(this.tabScrollerBinding(tab))
+                .backgroundColor($r('app.color.page_background'))
+                .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+                // 顶栏透明后模糊层只跟随标题栏自身区域；TOP 也纳入 ignoreLayoutSafeArea 后，
+                // 模糊才继续铺到状态栏区域（官方问答口径），否则状态栏那段内容不模糊。
+                .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM],
+                  [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+                .systemBarStyle({ statusBarContentColor: this.systemBarContentColor },
+                  { statusBarContentColor: this.systemBarContentColor })
+              }
+              .id(`top_level_${this.tabKey(tab as TopLevelTab)}_content`)
+              .tabBar(this.topLevelTabBarStyle(tab as TopLevelTab))
+            }, (tab: number): string => `${tab}`)
+          }
+        }, (orderKey: string): string => orderKey)
       }
       .titleMode(HdsNavigationTitleMode.MINI)
       .hideBackButton(true)
@@ -2830,7 +2860,9 @@ export struct AppShell {
   }
 
   private onTopLevelTabIndexChanged(): void {
-    this.tabsController.changeIndex(this.topLevelTabIndex);
+    if (!this.suppressTabsControllerSync) {
+      this.tabsController.changeIndex(this.topLevelTabIndex);
+    }
     this.broadcastBottomBarScrollOwner();
     // 切到热榜：预取的首屏「生效一次」（重拉即命中缓存），随后预取自动重置重取。
     if (this.activeTopLevelTab() === TopLevelTab.HOT && consumeHotFeedPending()) {
@@ -2850,16 +2882,29 @@ export struct AppShell {
     }
   }
 
-  private onBottomBarItemsChanged(): void {
-    const activeTab = this.activeTopLevelTab();
-    const nextBottomBarOrder = this.decodeBottomBarOrder(this.bottomBarItems);
-    this.bottomBarOrder = nextBottomBarOrder;
-    const activeDisplayIndex = nextBottomBarOrder.indexOf(activeTab);
-    this.topLevelTabIndex = activeDisplayIndex >= 0 ? activeDisplayIndex : 0;
-    // ForEach 重建页签后 Tabs 选中索引可能被重置/钳制（索引值未变时 @Watch 不触发），
-    // 这里无条件用控制器再同步一次。
-    this.tabsController.changeIndex(this.topLevelTabIndex);
+  private applyBottomBarOrder(raw: string): boolean {
+    const transition: BottomBarOrderTransition = resolveBottomBarOrderTransition(
+      this.bottomBarOrder, this.topLevelTabIndex, raw);
+    if (!transition.changed) {
+      return false;
+    }
+    // 顺序变更触发外层 ForEach 重建整棵 ZhihuHdsTabs：先通知宿主轮换顶层仓库隔离取消边界，
+    // 再换用全新控制器并跳过对即将销毁的旧控制器调 changeIndex()，靠新挂载的 HdsTabs({ index }) 落位。
+    this.onBottomBarOrderRebuild();
+    this.tabsController = new HdsTabsController();
+    this.bottomBarOrder = transition.order;
+    this.suppressTabsControllerSync = true;
+    try {
+      this.topLevelTabIndex = transition.index;
+    } finally {
+      this.suppressTabsControllerSync = false;
+    }
     this.broadcastBottomBarScrollOwner();
+    return true;
+  }
+
+  private onBottomBarItemsChanged(): void {
+    this.applyBottomBarOrder(this.bottomBarItems);
   }
 
   private setReaderRouteVisible(kind: string, id: string, visible: boolean): void {
@@ -3159,6 +3204,7 @@ export struct AppShell {
       AppStorage.setOrCreate('showRefreshFab', value.showRefreshFab);
       AppStorage.setOrCreate('feedCardStyle', value.feedCardStyle);
       AppStorage.setOrCreate('feedColumnMode', value.feedColumnMode);
+      AppStorage.setOrCreate('hotListCompactStyle', value.hotListCompactStyle);
     } catch (_error) {
       // 读取失败时沿用与上游一致的默认值。
     }
@@ -3171,27 +3217,28 @@ export struct AppShell {
     }
     try {
       const value: ExperiencePreferences = await new AppPreferencesStore(context).loadExperiencePreferences();
-      this.broadcastExperiencePreferences(value);
+      const orderRebuilt: boolean = this.broadcastExperiencePreferences(value);
       if (!this.startDestinationApplied) {
         this.startDestinationApplied = true;
-        const tab = this.topLevelTabFromPreference(value.startDestination);
-        const displayIndex = this.bottomBarOrder.indexOf(tab);
-        this.topLevelTabIndex = displayIndex >= 0 ? displayIndex : 0;
-        this.tabsController.changeIndex(this.topLevelTabIndex);
+        const tab: TopLevelTab = topLevelTabFromPreference(value.startDestination);
+        const displayIndex: number = this.bottomBarOrder.indexOf(tab);
+        const nextIndex: number = displayIndex >= 0 ? displayIndex : 0;
+        if (orderRebuilt) {
+          this.suppressTabsControllerSync = true;
+          try {
+            this.topLevelTabIndex = nextIndex;
+          } finally {
+            this.suppressTabsControllerSync = false;
+          }
+          this.broadcastBottomBarScrollOwner();
+        } else {
+          this.topLevelTabIndex = nextIndex;
+          this.tabsController.changeIndex(this.topLevelTabIndex);
+        }
       }
     } catch (_error) {
       // 读取失败时沿用上游默认值。
     }
-  }
-
-  private topLevelTabFromPreference(value: string): TopLevelTab {
-    if (value === 'Following') return TopLevelTab.FOLLOWING;
-    if (value === 'Hot') return TopLevelTab.HOT;
-    if (value === 'Daily') return TopLevelTab.DAILY;
-    if (value === 'ReadHistory') return TopLevelTab.HISTORY;
-    if (value === 'Collections') return TopLevelTab.COLLECTIONS;
-    if (value === 'Settings') return TopLevelTab.ACCOUNT;
-    return TopLevelTab.HOME;
   }
 
   private onPreloadOptimizationChanged(): void {
@@ -3207,17 +3254,11 @@ export struct AppShell {
     applyPreloadOptimization(this.preloadOptimization);
   }
 
-  private broadcastExperiencePreferences(value: ExperiencePreferences): void {
-    const activeTab = this.activeTopLevelTab();
-    const nextBottomBarOrder = this.decodeBottomBarOrder(value.bottomBarItems);
-    this.bottomBarOrder = nextBottomBarOrder;
-    const activeDisplayIndex = nextBottomBarOrder.indexOf(activeTab);
-    if (activeDisplayIndex >= 0) {
-      this.topLevelTabIndex = activeDisplayIndex;
-    } else if (this.topLevelTabIndex >= nextBottomBarOrder.length) {
-      this.topLevelTabIndex = 0;
+  private broadcastExperiencePreferences(value: ExperiencePreferences): boolean {
+    const rebuilt: boolean = this.applyBottomBarOrder(value.bottomBarItems);
+    if (!rebuilt) {
+      this.broadcastBottomBarScrollOwner();
     }
-    this.broadcastBottomBarScrollOwner();
     AppStorage.setOrCreate('titleAutoHide', value.titleAutoHide);
     AppStorage.setOrCreate('autoHideArticleBottomBar', value.autoHideArticleBottomBar);
     AppStorage.setOrCreate('buttonSkipAnswer', value.buttonSkipAnswer);
@@ -3248,22 +3289,7 @@ export struct AppShell {
     AppStorage.setOrCreate('scrollFeelPreset', value.scrollFeelPreset);
     AppStorage.setOrCreate('homeSearchBarStyle', value.homeSearchBarStyle);
     AppStorage.setOrCreate('answerSwitchStyle', value.answerSwitchStyle);
-  }
-
-  private decodeBottomBarOrder(raw: string): number[] {
-    const values: string[] = raw.split(',');
-    const result: number[] = [];
-    for (let index = 0; index < values.length; index += 1) {
-      const tab = this.topLevelTabFromPreference(values[index]);
-      if (!result.includes(tab)) {
-        result.push(tab);
-      }
-    }
-    if (result.length < 3 || result.length > 5 || !result.includes(TopLevelTab.ACCOUNT)) {
-      return [TopLevelTab.HOME, TopLevelTab.FOLLOWING, TopLevelTab.HOT,
-        TopLevelTab.DAILY, TopLevelTab.ACCOUNT];
-    }
-    return result;
+    return rebuilt;
   }
 
   private async restoreThemeMode(): Promise<void> {

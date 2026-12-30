@@ -25,7 +25,8 @@ import {
   FeedRenderKind,
   feedRenderContent,
   feedRenderDailyStory,
-  feedRenderDateHeading
+  feedRenderDateHeading,
+  feedRenderSectionHeading
 } from './FeedFlowDataSource';
 import { FeedContentSummary } from './components/FeedContentSummary';
 import { HotQuestionStatistics } from './components/HotQuestionStatistics';
@@ -45,6 +46,7 @@ import {
   DailyStoryRepository,
   DEFAULT_THEME_COLOR,
   DefaultChannelFeedRepository,
+  EveryoneSeeingHotComment,
   FeedColumnMode,
   FeedItem,
   FeedTargetKind,
@@ -93,6 +95,9 @@ import {
 
 /** 下拉头回弹/收起后的静默窗口（ms）：期间再往下滑不触发刷新。 */
 const REFRESH_SETTLE_QUIET_MS: number = 500;
+/** 热榜底部「大家在看」通栏分区键。 */
+const EVERYONE_SEEING_SECTION_KEY: string = 'everyone_seeing';
+const EVERYONE_SEEING_ERROR_FOOTER_KEY: string = 'chrome:everyone_seeing_error';
 
 @Component
 export struct ChannelFeedPage {
@@ -124,6 +129,7 @@ export struct ChannelFeedPage {
   @StorageProp('showFeedThumbnail') private showFeedThumbnail: boolean = true;
   @StorageProp('showRefreshFab') private showRefreshFab: boolean = true;
   @StorageProp('feedCardStyle') @Watch('rebuildFlowLayout') private feedCardStyle: string = 'divider';
+  @StorageProp('hotListCompactStyle') private hotListCompactStyle: boolean = true;
   @StorageProp('fabOpacity') private fabOpacity: number = 100;
   @StorageProp('resolvedThemeColor') private resolvedThemeColor: string = DEFAULT_THEME_COLOR;
   @StorageProp('followingTimeOrder') @Watch('applyFollowingOrder') private followingTimeOrder: boolean = false;
@@ -144,6 +150,7 @@ export struct ChannelFeedPage {
   @State private canLoadMore: boolean = false;
   @State private requiresLogin: boolean = false;
   @State @Watch('rebuildFlowLayout') private errorMessage: string = '';
+  @State @Watch('rebuildFlowLayout') private everyoneSeeingError: string = '';
   @State private pendingUserBlock?: BlockingUserCandidate = undefined;
   @State private keywordBlockVisible: boolean = false;
   @State private keywordBlockInput: string = '';
@@ -554,6 +561,345 @@ export struct ChannelFeedPage {
     .padding({ left: $r('app.float.page_padding'), right: $r('app.float.page_padding') })
   }
 
+  private openContentItem(item: ChannelContentItem): void {
+    const destination = channelFeedDestination(item);
+    if (destination !== undefined) {
+      recordReadingSourceOpen(`channel:${this.source}`,
+        this.items.map((entry: ChannelFeedItem) => channelReadingItem(entry)), channelReadingItem(item),
+        this.readingSourceLoader());
+      this.navigate(destination);
+    }
+  }
+
+  @Builder
+  private hotRankColumn(item: ChannelContentItem, index: number) {
+    Column({ space: 4 }) {
+      if (index < 3) {
+        Text(`${index + 1}`)
+          .id(`channel_hot_rank_${item.feedItem.target.id}`)
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#FFFFFF')
+          .textAlign(TextAlign.Center)
+          .width(20)
+          .height(20)
+          .borderRadius(4)
+          .backgroundColor(hotRankBadgeColor(index))
+      } else {
+        Text(`${index + 1}`)
+          .id(`channel_hot_rank_${item.feedItem.target.id}`)
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(index < 10 ? '#D98C3E' : $r('app.color.secondary_text'))
+          .textAlign(TextAlign.Center)
+          .width(24)
+      }
+      if (item.hotLabel === 'hot') {
+        Text('热')
+          .fontSize(10)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FF4D4F')
+          .padding({ left: 3, right: 3, top: 1, bottom: 1 })
+          .border({ width: 0.8, color: '#FF4D4F', radius: 3 })
+      } else if (item.hotLabel === 'new') {
+        Text('新')
+          .fontSize(10)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#0084FF')
+          .padding({ left: 3, right: 3, top: 1, bottom: 1 })
+          .border({ width: 0.8, color: '#0084FF', radius: 3 })
+      }
+    }
+    .width(24)
+    .alignItems(HorizontalAlign.Center)
+    .padding({ top: 2 })
+  }
+
+  @Builder
+  private hotCompactCard(item: ChannelContentItem, index: number) {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Row({ space: 10 }) {
+        this.hotRankColumn(item, index)
+        Column({ space: 6 }) {
+          Text(item.feedItem.target.title)
+            .fontSize(16.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.primary_text'))
+            .lineHeight(23)
+            .maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          Row({ space: 6 }) {
+            if (hotMetricsDisplay(item).length > 0) {
+              Text(hotMetricsDisplay(item))
+                .fontSize(12.5)
+                .fontColor($r('app.color.secondary_text'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            if (hotAnswerCountDisplay(item).length > 0) {
+              Text(hotAnswerCountDisplay(item))
+                .fontSize(11)
+                .fontColor($r('app.color.brand_primary'))
+                .backgroundColor($r('app.color.brand_primary_container'))
+                .borderRadius(4)
+                .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                .maxLines(1)
+            }
+            Blank()
+            Button({ type: ButtonType.Normal, stateEffect: true }) {
+              SymbolGlyph($r('sys.symbol.more'))
+                .fontSize(15)
+                .fontColor([$r('app.color.secondary_text')])
+            }
+            .id(`channel_${this.source}_block_${item.feedItem.target.kind}_${item.feedItem.target.id}`)
+            .width(24)
+            .height(24)
+            .padding(0)
+            .backgroundColor(Color.Transparent)
+            .enabled(!this.blockingBusy && this.blockingAction !== undefined)
+            .bindMenu(this.contentBlockMenu(item))
+            .accessibilityText('屏蔽作者或关键词')
+          }
+          .alignItems(VerticalAlign.Center)
+          .width('100%')
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        if (this.showFeedThumbnail && (item.feedItem.target.thumbnailUrl ?? '').length > 0) {
+          FeedThumbnail({ url: item.feedItem.target.thumbnailUrl ?? '' })
+            .width(96)
+            .height(64)
+            .borderRadius(8)
+            .margin({ top: 2 })
+        }
+      }
+      .alignItems(VerticalAlign.Top)
+      .width('100%')
+    }
+    .id(`channel_content_${item.feedItem.target.kind}_${item.feedItem.target.id}`)
+    .width('100%')
+    .padding({
+      left: this.usesCardSurface() ? 12 : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
+      right: this.usesCardSurface() ? 12 : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
+      top: 11,
+      bottom: 11
+    })
+    .borderRadius(this.usesCardSurface() ? $r('app.float.card_radius') : 0)
+    .backgroundColor(this.usesCardSurface() ? $r('app.color.surface_background') : Color.Transparent)
+    .border({
+      width: { bottom: !this.usesCardSurface() ? 0.5 : 0 },
+      color: $r('app.color.divider_color'),
+      radius: this.usesCardSurface() ? $r('app.float.card_radius') : 0
+    })
+    .accessibilityText(`打开${channelKindLabel(item.feedItem.target.kind)}：${item.feedItem.target.title}`)
+    .onClick((): void => {
+      this.openContentItem(item);
+    })
+  }
+
+  @Builder
+  private everyoneSeeingSectionHeading(title: string) {
+    Column() {
+      if (!this.usesCardSurface()) {
+        Row()
+          .width('100%')
+          .height(8)
+          .backgroundColor($r('app.color.surface_background'))
+      }
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.heart_fill'))
+          .fontSize(17)
+          .fontColor(['#FF6B35'])
+        Text(title)
+          .id('channel_hot_everyone_seeing_heading')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.primary_text'))
+      }
+      .alignItems(VerticalAlign.Center)
+      .width('100%')
+      .padding({
+        left: this.usesCardSurface() ? 4 : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
+        right: this.usesCardSurface() ? 4 : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
+        top: 14,
+        bottom: 8
+      })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private hotCommentCapsule(comment: EveryoneSeeingHotComment) {
+    Row({ space: 6 }) {
+      if (isValidHttpsImageUrl(comment.avatarUrl)) {
+        Image(comment.avatarUrl ?? '')
+          .width(18)
+          .height(18)
+          .borderRadius(9)
+          .objectFit(ImageFit.Cover)
+      }
+      Text(hotCommentPreviewLine(comment))
+        .fontSize(12.5)
+        .fontColor($r('app.color.secondary_text'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+    }
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 8, right: 10, top: 5, bottom: 5 })
+    .borderRadius(12)
+    .backgroundColor(this.usesCardSurface() ? $r('app.color.control_background') : $r('app.color.surface_background'))
+    .layoutWeight((item.recReasonText ?? '').length > 0 ? 1 : 0)
+  }
+
+  @Builder
+  private recReasonCapsule(item: ChannelContentItem) {
+    Row({ space: 6 }) {
+      if (isValidHttpsImageUrl(item.recReasonAvatarUrl)) {
+        Image(item.recReasonAvatarUrl ?? '')
+          .width(18)
+          .height(18)
+          .borderRadius(9)
+          .objectFit(ImageFit.Cover)
+      }
+      if ((item.recReasonText ?? '').length > 0) {
+        Text(item.recReasonText ?? '')
+          .fontSize(12.5)
+          .fontColor($r('app.color.secondary_text'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      if ((item.recReasonTag ?? '').length > 0) {
+        Text(item.recReasonTag ?? '')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FF6B35')
+          .backgroundColor('#1FFF6B35')
+          .borderRadius(4)
+          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+          .maxLines(1)
+      }
+    }
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 8, right: 10, top: 5, bottom: 5 })
+    .borderRadius(12)
+    .backgroundColor(this.usesCardSurface() ? $r('app.color.control_background') : $r('app.color.surface_background'))
+    .layoutWeight((item.recReasonText ?? '').length > 0 ? 1 : 0)
+  }
+
+  @Builder
+  private everyoneSeeingCard(item: ChannelContentItem) {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Column({ space: 8 }) {
+        Text(item.feedItem.target.title)
+          .fontSize(16.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+          .lineHeight(23)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+
+        if (everyoneSeeingExcerptText(item).length > 0 ||
+          (this.showFeedThumbnail && (item.feedItem.target.thumbnailUrl ?? '').length > 0)) {
+          Row({ space: 10 }) {
+            if (everyoneSeeingExcerptText(item).length > 0) {
+              Text(everyoneSeeingExcerptText(item))
+                .fontSize(14)
+                .fontColor($r('app.color.secondary_text'))
+                .lineHeight(20)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+            if (this.showFeedThumbnail && (item.feedItem.target.thumbnailUrl ?? '').length > 0) {
+              FeedThumbnail({ url: item.feedItem.target.thumbnailUrl ?? '' })
+                .width(96)
+                .height(64)
+                .borderRadius(8)
+            }
+          }
+          .alignItems(VerticalAlign.Top)
+          .width('100%')
+        }
+
+        Row({ space: 8 }) {
+          if (item.hotCommentPreview !== undefined) {
+            this.hotCommentCapsule(item.hotCommentPreview)
+          } else if ((item.recReasonText ?? '').length > 0 || (item.recReasonTag ?? '').length > 0) {
+            this.recReasonCapsule(item)
+            if ((item.recReasonText ?? '').length === 0) {
+              Blank()
+            }
+          } else {
+            Blank()
+          }
+          Button({ type: ButtonType.Normal, stateEffect: true }) {
+            SymbolGlyph($r('sys.symbol.more'))
+              .fontSize(15)
+              .fontColor([$r('app.color.secondary_text')])
+          }
+          .id(`channel_everyone_seeing_block_${item.feedItem.target.kind}_${item.feedItem.target.id}`)
+          .width(24)
+          .height(24)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .enabled(!this.blockingBusy && this.blockingAction !== undefined)
+          .bindMenu(this.contentBlockMenu(item))
+          .accessibilityText('屏蔽作者或关键词')
+        }
+        .alignItems(VerticalAlign.Center)
+        .width('100%')
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+    }
+    .id(`channel_everyone_seeing_${item.feedItem.target.kind}_${item.feedItem.target.id}`)
+    .width('100%')
+    .padding({
+      left: this.usesCardSurface() ? 12 : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
+      right: this.usesCardSurface() ? 12 : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
+      top: 12,
+      bottom: 12
+    })
+    .borderRadius(this.usesCardSurface() ? $r('app.float.card_radius') : 0)
+    .backgroundColor(this.usesCardSurface() ? $r('app.color.surface_background') : Color.Transparent)
+    .border({
+      width: { bottom: !this.usesCardSurface() ? 0.5 : 0 },
+      color: $r('app.color.divider_color'),
+      radius: this.usesCardSurface() ? $r('app.float.card_radius') : 0
+    })
+    .accessibilityText(`打开${channelKindLabel(item.feedItem.target.kind)}：${item.feedItem.target.title}`)
+    .onClick((): void => {
+      this.openContentItem(item);
+    })
+  }
+
+  @Builder
+  private everyoneSeeingErrorFooter() {
+    Row({ space: 10 }) {
+      Text(this.everyoneSeeingError)
+        .fontSize(13)
+        .fontColor($r('app.color.secondary_text'))
+        .layoutWeight(1)
+      Button('重试')
+        .id('channel_hot_everyone_seeing_retry')
+        .height(30)
+        .fontSize(13)
+        .backgroundColor(this.resolvedThemeColor)
+        .fontColor(onThemeColor(this.resolvedThemeColor))
+        .onClick((): void => {
+          void this.controller?.retryEveryoneSeeing();
+        })
+    }
+    .alignItems(VerticalAlign.Center)
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 12, bottom: 72 })
+  }
+
   @Builder
   private contentCard(item: ChannelContentItem, index: number) {
     Button({ type: ButtonType.Normal, stateEffect: true }) {
@@ -605,7 +951,7 @@ export struct ChannelFeedPage {
         if (this.showFeedThumbnail && (item.feedItem.target.thumbnailUrl ?? '').length > 0) {
           FeedThumbnail({ url: item.feedItem.target.thumbnailUrl ?? '' })
             .width('100%')
-            .height(128)
+            .height(this.source === ChannelFeedSource.HOT ? 128 : 96)
             .borderRadius($r('app.float.spacing_small'))
         }
         if (this.source === ChannelFeedSource.HOT && item.feedItem.target.kind === FeedTargetKind.QUESTION) {
@@ -636,13 +982,7 @@ export struct ChannelFeedPage {
     })
     .accessibilityText(`打开${channelKindLabel(item.feedItem.target.kind)}：${item.feedItem.target.title}`)
     .onClick(() => {
-      const destination = channelFeedDestination(item);
-      if (destination !== undefined) {
-        recordReadingSourceOpen(`channel:${this.source}`,
-          this.items.map((entry: ChannelFeedItem) => channelReadingItem(entry)), channelReadingItem(item),
-          this.readingSourceLoader());
-        this.navigate(destination);
-      }
+      this.openContentItem(item);
     })
   }
 
@@ -674,18 +1014,18 @@ export struct ChannelFeedPage {
       Divider().layoutWeight(1).color($r('app.color.secondary_text')).opacity(0.2)
       Text(formatDailyDate(date))
         .id(`daily_section_${date}`)
-        .fontSize($r('app.float.body_font_size'))
+        .fontSize(13)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.resolvedThemeColor)
       Divider().layoutWeight(1).color($r('app.color.secondary_text')).opacity(0.2)
     }
     .width('100%')
-    .padding({ top: 12, bottom: 4 })
+    .padding({ top: 10, bottom: 2 })
   }
 
   @Builder
   private dailyCard(item: ChannelDailyStoryItem) {
-    // 日报卡：多列走 4×1 竖排等高网格卡；单列回落为原有“图左文右”横排（窄屏单卡占满整行）。
+    // 日报卡：多列走 4×1 竖排等高网格卡；单列走左文右图紧凑横排。
     Button({ type: ButtonType.Normal, stateEffect: true }) {
       if (this.feedColumns > 1) {
         Column({ space: $r('app.float.spacing_small') }) {
@@ -703,19 +1043,19 @@ export struct ChannelFeedPage {
               .backgroundColor($r('app.color.control_background'))
           }
           Text(item.story.title)
-            .fontSize($r('app.float.body_font_size'))
+            .fontSize(14.5)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.primary_text'))
-            .lineHeight('24fp')
-            .height('72fp')
+            .lineHeight('21fp')
+            .height('63fp')
             .maxLines(3)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
           Text(item.story.hint)
             .fontSize($r('app.float.secondary_font_size'))
             .fontColor($r('app.color.secondary_text'))
-            .lineHeight('22fp')
-            .height('22fp')
+            .lineHeight('20fp')
+            .height('20fp')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
@@ -723,19 +1063,14 @@ export struct ChannelFeedPage {
         .alignItems(HorizontalAlign.Start)
         .width('100%')
       } else {
-        Row({ space: $r('app.float.spacing_medium') }) {
-          if (this.showFeedThumbnail && item.story.imageUrl !== undefined && /^https:\/\/[^\s]+$/i.test(item.story.imageUrl)) {
-            FeedThumbnail({ url: item.story.imageUrl ?? '' })
-              .width('28%')
-              .aspectRatio(1)
-              .borderRadius($r('app.float.spacing_small'))
-          }
-          Column({ space: $r('app.float.spacing_small') }) {
+        Row({ space: 10 }) {
+          Column({ space: 6 }) {
             Text(item.story.title)
-              .fontSize($r('app.float.body_font_size'))
+              .fontSize(15.5)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.primary_text'))
-              .maxLines(4)
+              .lineHeight(22)
+              .maxLines(3)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
             if (item.story.hint.trim().length > 0) {
@@ -749,6 +1084,12 @@ export struct ChannelFeedPage {
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
+          if (this.showFeedThumbnail && item.story.imageUrl !== undefined && /^https:\/\/[^\s]+$/i.test(item.story.imageUrl)) {
+            FeedThumbnail({ url: item.story.imageUrl ?? '' })
+              .width(96)
+              .height(64)
+              .borderRadius(8)
+          }
         }
         .alignItems(VerticalAlign.Top)
         .width('100%')
@@ -761,8 +1102,8 @@ export struct ChannelFeedPage {
     .padding({
       left: this.usesCardSurface() ? $r('app.float.card_padding') : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
       right: this.usesCardSurface() ? $r('app.float.card_padding') : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
-      top: $r('app.float.card_padding'),
-      bottom: $r('app.float.card_padding')
+      top: 11,
+      bottom: 11
     })
     .borderRadius(this.usesCardSurface() ? $r('app.float.card_radius') : 0)
     .backgroundColor(this.usesCardSurface() ? $r('app.color.surface_background') : Color.Transparent)
@@ -841,7 +1182,7 @@ export struct ChannelFeedPage {
   private contentBlockMenu(item: ChannelContentItem): Array<MenuElement> {
     const menu: Array<MenuElement> = [];
     const author = item.feedItem.target.author;
-    if (author !== undefined) {
+    if (author !== undefined && author.id.trim().length > 0) {
       menu.push({
         value: '屏蔽作者',
         action: (): void => {
@@ -991,11 +1332,23 @@ export struct ChannelFeedPage {
       this.topContent()
     } else if (renderItem.kind === FeedRenderKind.DATE_HEADING) {
       this.dailyDateDivider(renderItem.date)
+    } else if (renderItem.kind === FeedRenderKind.SECTION_HEADING) {
+      this.everyoneSeeingSectionHeading(renderItem.title ?? '大家在看')
     } else if (renderItem.kind === FeedRenderKind.LOADING_FOOTER) {
-      // 与首页共用加载区，避让悬浮底栏和系统手势区。
-      FeedLoadMoreIndicator({ elementId: `channel_${this.source}_load_more` })
+      if (renderItem.key === EVERYONE_SEEING_ERROR_FOOTER_KEY) {
+        this.everyoneSeeingErrorFooter()
+      } else {
+        // 与首页共用加载区，避让悬浮底栏和系统手势区。
+        FeedLoadMoreIndicator({ elementId: `channel_${this.source}_load_more` })
+      }
     } else if (renderItem.kind === FeedRenderKind.CONTENT) {
-      this.contentCard(renderItem.payload as ChannelContentItem, renderItem.itemIndex)
+      if (this.source === ChannelFeedSource.HOT && isEveryoneSeeingContentItem(renderItem.payload)) {
+        this.everyoneSeeingCard(renderItem.payload as ChannelContentItem)
+      } else if (this.source === ChannelFeedSource.HOT && this.hotListCompactStyle) {
+        this.hotCompactCard(renderItem.payload as ChannelContentItem, renderItem.itemIndex)
+      } else {
+        this.contentCard(renderItem.payload as ChannelContentItem, renderItem.itemIndex)
+      }
     } else {
       this.dailyCard(renderItem.payload as ChannelDailyStoryItem)
     }
@@ -1123,7 +1476,11 @@ export struct ChannelFeedPage {
       const item: ChannelFeedItem = items[entry.itemIndex];
       // 键内带源索引：热榜排名按位置展示，索引位移时对齐原 ForEach 的重建语义
       if (entry.date.length > 0) {
-        renderItems.push(feedRenderDateHeading(entry.key, entry.itemIndex, entry.date));
+        if (this.source === ChannelFeedSource.HOT && entry.date === EVERYONE_SEEING_SECTION_KEY) {
+          renderItems.push(feedRenderSectionHeading('section:everyone_seeing', entry.itemIndex, '大家在看'));
+        } else {
+          renderItems.push(feedRenderDateHeading(entry.key, entry.itemIndex, entry.date));
+        }
       } else if (item.kind === ChannelFeedItemKind.CONTENT) {
         renderItems.push(feedRenderContent(`${entry.key}@${entry.itemIndex}`, entry.itemIndex, item));
       } else {
@@ -1132,6 +1489,8 @@ export struct ChannelFeedPage {
     });
     if (this.footerVisible) {
       renderItems.push(feedRenderChrome('chrome:footer', FeedRenderKind.LOADING_FOOTER));
+    } else if (this.everyoneSeeingError.length > 0) {
+      renderItems.push(feedRenderChrome(EVERYONE_SEEING_ERROR_FOOTER_KEY, FeedRenderKind.LOADING_FOOTER));
     }
     this.flowDataSource.applyLayout(renderItems);
   }
@@ -1184,10 +1543,20 @@ export struct ChannelFeedPage {
       (this.topContentVisible ? 1 : 0);
     // 多列始终保留列间距，卡片表面只由用户选择的样式决定。
     const gap: number = this.feedColumns > 1 || this.usesCardSurface() ? this.flowGapVp() : 0;
+    const sectionKeys: Array<string> = this.items.map((item: ChannelFeedItem): string => {
+      if (item.kind === ChannelFeedItemKind.DAILY_STORY) {
+        return item.story.date;
+      }
+      if (this.source === ChannelFeedSource.HOT && item.isEveryoneSeeing === true) {
+        return EVERYONE_SEEING_SECTION_KEY;
+      }
+      return '';
+    });
+    const showTrailingFooter: boolean = this.footerVisible || this.everyoneSeeingError.length > 0;
     this.flowLayout = buildFeedFlowLayout(
       this.items.map((item: ChannelFeedItem): string => channelFeedItemIdentity(item)),
-      this.items.map((item: ChannelFeedItem): string => item.kind === ChannelFeedItemKind.DAILY_STORY ? item.story.date : ''),
-      spec.columns, leading, this.footerVisible, gap, FEED_PAGE_HORIZONTAL_PADDING_VP);
+      sectionKeys,
+      spec.columns, leading, showTrailingFooter, gap, FEED_PAGE_HORIZONTAL_PADDING_VP);
     this.spliceSectionsIfNeeded();
     this.applyRenderItems();
     if (anchorItemIndex >= 0) {
@@ -1223,6 +1592,7 @@ export struct ChannelFeedPage {
     this.canLoadMore = state.canLoadMore;
     this.requiresLogin = state.requiresLogin;
     this.errorMessage = state.errorMessage ?? '';
+    this.everyoneSeeingError = state.everyoneSeeingError ?? '';
     if (this.source === ChannelFeedSource.DAILY &&
       (state.phase === ChannelFeedPhase.READY || state.phase === ChannelFeedPhase.EMPTY)) {
       this.publishDailyViewingDate();
@@ -1284,4 +1654,65 @@ export function channelActionLabel(item: FeedItem, source: ChannelFeedSource): s
     return '推荐内容';
   }
   return '热榜内容';
+}
+
+function isEveryoneSeeingContentItem(payload: Object | undefined): boolean {
+  if (payload === undefined) {
+    return false;
+  }
+  const item = payload as ChannelContentItem;
+  return item.isEveryoneSeeing === true;
+}
+
+function hotRankBadgeColor(index: number): string {
+  if (index === 0) {
+    return '#FF4D4F';
+  }
+  if (index === 1) {
+    return '#FF7A00';
+  }
+  return '#E6A23C';
+}
+
+function hotMetricsDisplay(item: ChannelContentItem): string {
+  const explicit = item.hotMetricsText?.trim() ?? '';
+  if (explicit.length > 0) {
+    return explicit;
+  }
+  return item.feedItem.actionText?.trim() ?? '';
+}
+
+function hotAnswerCountDisplay(item: ChannelContentItem): string {
+  const count = item.feedItem.target.answerCount;
+  if (count !== undefined && count > 0) {
+    return `${count} 回答`;
+  }
+  return '';
+}
+
+function isValidHttpsImageUrl(url?: string): boolean {
+  return url !== undefined && /^https:\/\/[^\s]+$/i.test(url);
+}
+
+function everyoneSeeingExcerptText(item: ChannelContentItem): string {
+  const authorName = item.feedItem.target.author?.name.trim() ?? '';
+  const excerpt = item.feedItem.target.excerpt.trim();
+  if (authorName.length > 0 && excerpt.length > 0) {
+    return `${authorName}：${excerpt}`;
+  }
+  return excerpt.length > 0 ? excerpt : authorName;
+}
+
+function hotCommentPreviewLine(comment: EveryoneSeeingHotComment): string {
+  const name = comment.authorName.trim();
+  const action = comment.actionText.trim();
+  const content = comment.content.trim();
+  if (name.length > 0 && action.length > 0) {
+    const separator = action.startsWith('的') ? '' : ' ';
+    return `${name}${separator}${action}${content}`;
+  }
+  if (name.length > 0) {
+    return `${name}：${content}`;
+  }
+  return content;
 }

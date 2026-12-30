@@ -631,7 +631,7 @@ export struct CollectionContentPage {
     }
     .id(`collection_content_more_${item.kind}_${item.id}`)
     .width(32)
-    .height(32)
+    .height(28)
     .padding(0)
     .backgroundColor(Color.Transparent)
     .onClick((): void => {

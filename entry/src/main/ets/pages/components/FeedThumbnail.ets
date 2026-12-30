@@ -2,6 +2,7 @@
 @Component
 export struct FeedThumbnail {
   @Prop @Watch('resetFailure') url: string = '';
+  @Prop cornerRadius: number = 8;
   @State private failed: boolean = false;
   private resetFailure(): void { this.failed = false; }
   build() {
@@ -13,6 +14,8 @@ export struct FeedThumbnail {
       }
     }
     .width('100%').height('100%')
+    .borderRadius(this.cornerRadius)
+    .clip(true)
     .backgroundColor($r('app.color.control_background'))
     .accessibilityText('内容缩略图')
     .hitTestBehavior(HitTestMode.None)

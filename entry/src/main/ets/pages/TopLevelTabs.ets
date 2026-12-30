@@ -54,3 +54,69 @@ export function topLevelTabLabel(tab: TopLevelTab): string {
 export function isTopLevelTabIndex(value: number): boolean {
   return Number.isInteger(value) && value >= TopLevelTab.HOME && value <= TopLevelTab.ACCOUNT;
 }
+
+export interface BottomBarOrderTransition {
+  order: Array<number>;
+  index: number;
+  changed: boolean;
+}
+
+export function topLevelTabFromPreference(value: string): TopLevelTab {
+  if (value === 'Following') {
+    return TopLevelTab.FOLLOWING;
+  }
+  if (value === 'Hot') {
+    return TopLevelTab.HOT;
+  }
+  if (value === 'Daily') {
+    return TopLevelTab.DAILY;
+  }
+  if (value === 'ReadHistory') {
+    return TopLevelTab.HISTORY;
+  }
+  if (value === 'Collections') {
+    return TopLevelTab.COLLECTIONS;
+  }
+  if (value === 'Settings') {
+    return TopLevelTab.ACCOUNT;
+  }
+  return TopLevelTab.HOME;
+}
+
+export function decodeBottomBarOrder(raw: string): Array<number> {
+  const values: Array<string> = raw.split(',');
+  const result: Array<number> = [];
+  for (let index = 0; index < values.length; index += 1) {
+    const tab: TopLevelTab = topLevelTabFromPreference(values[index]);
+    if (!result.includes(tab)) {
+      result.push(tab);
+    }
+  }
+  if (result.length < 3 || result.length > 5 || !result.includes(TopLevelTab.ACCOUNT)) {
+    return [TopLevelTab.HOME, TopLevelTab.FOLLOWING, TopLevelTab.HOT,
+      TopLevelTab.DAILY, TopLevelTab.ACCOUNT];
+  }
+  return result;
+}
+
+export function bottomBarOrderSignature(order: Array<number>): string {
+  return order.join(',');
+}
+
+export function resolveBottomBarOrderTransition(
+  currentOrder: Array<number>,
+  currentIndex: number,
+  nextRaw: string
+): BottomBarOrderTransition {
+  const activeTab: number = currentIndex >= 0 && currentIndex < currentOrder.length
+    ? currentOrder[currentIndex]
+    : TopLevelTab.HOME;
+  const nextOrder: Array<number> = decodeBottomBarOrder(nextRaw);
+  const changed: boolean = bottomBarOrderSignature(currentOrder) !== bottomBarOrderSignature(nextOrder);
+  const nextDisplayIndex: number = nextOrder.indexOf(activeTab);
+  return {
+    order: nextOrder,
+    index: nextDisplayIndex >= 0 ? nextDisplayIndex : 0,
+    changed: changed
+  };
+}

@@ -15,30 +15,33 @@ export struct FeedContentSummary {
   showAuthor: boolean = true;
 
   build() {
-    Column({ space: $r('app.float.spacing_small') }) {
+    Column({ space: 6 }) {
       if (this.showTitle && this.target.title.length > 0) {
-        // 标题完整展示：不截断、不限行数（与首页卡片一致），卡片高度随内容自然增长。
         Text(this.target.title)
-          .fontSize($r('app.float.heading_font_size'))
+          .fontSize(16.5)
+          .lineHeight(23)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.primary_text'))
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
       }
       if (this.showAuthor) {
-        Row({ space: 8 }) {
+        Row({ space: 6 }) {
           if ((this.target.author?.avatarUrl ?? '').length > 0) {
             Image(this.target.author?.avatarUrl)
-              .width(24).height(24).borderRadius(12).objectFit(ImageFit.Cover)
+              .width(18).height(18).borderRadius(9).objectFit(ImageFit.Cover)
           }
           Text(this.target.author?.name || '知乎用户')
             .fontSize($r('app.float.secondary_font_size'))
             .fontColor($r('app.color.secondary_text'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        }.width('100%')
+        }.width('100%').alignItems(VerticalAlign.Center)
       }
       if (this.target.excerpt.trim().length > 0) {
         Text(this.target.excerpt)
-          .fontSize($r('app.float.body_font_size'))
+          .fontSize(14)
+          .lineHeight(20)
           .fontColor($r('app.color.primary_text'))
           .maxLines(this.summaryMaxLines).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
       }

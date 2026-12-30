@@ -460,7 +460,7 @@ export struct ReadHistoryPage {
     }
     .id(`read_history_item_menu_${item.contentKey}`)
     .width(32)
-    .height(32)
+    .height(28)
     .padding(0)
     .backgroundColor(Color.Transparent)
     .enabled(!this.viewState.busy)

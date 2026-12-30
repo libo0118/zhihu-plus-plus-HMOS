@@ -90,7 +90,7 @@ export struct FollowingFeedPage {
             .layoutWeight(1)
           Button('默认', { type: ButtonType.Capsule })
             .id('following_sort_default')
-            .height(32)
+            .height(28)
             .padding({ left: 12, right: 12 })
             .fontSize($r('app.float.secondary_font_size'))
             .backgroundColor(!this.followingTimeOrder ? this.resolvedThemeColor : $r('app.color.surface_background'))
@@ -98,7 +98,7 @@ export struct FollowingFeedPage {
             .onClick((): void => { AppStorage.setOrCreate('followingTimeOrder', false); })
           Button('按时间', { type: ButtonType.Capsule })
             .id('following_sort_time')
-            .height(32)
+            .height(28)
             .padding({ left: 12, right: 12 })
             .fontSize($r('app.float.secondary_font_size'))
             .backgroundColor(this.followingTimeOrder ? this.resolvedThemeColor : $r('app.color.surface_background'))
@@ -106,9 +106,15 @@ export struct FollowingFeedPage {
             .onClick((): void => { AppStorage.setOrCreate('followingTimeOrder', true); })
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
-      .padding($r('app.float.card_padding'))
+      .padding({
+        left: $r('app.float.card_padding'),
+        right: $r('app.float.card_padding'),
+        top: 6,
+        bottom: 6
+      })
     }
     .width('100%')
     // 排序栏位于 WaterFlow 首组，不承担分组自带的内容区页边距，这里补回，保持与卡片内容左对齐。

@@ -63,30 +63,36 @@ export struct FeedContentCard {
           // 标题/摘要/作者/来源与图片均不展示，页脚与菜单行保留。
           Text('已屏蔽')
             .id(this.blockedTestId)
-            .fontSize($r('app.float.heading_font_size'))
+            .fontSize(16.5)
+            .lineHeight(23)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.primary_text'))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
           Text(this.presentation.blockedReason)
             .id(this.blockedRuleTestId)
-            .fontSize($r('app.float.body_font_size'))
+            .fontSize(14)
+            .lineHeight(20)
             .fontColor($r('app.color.secondary_text'))
             .width('100%')
         } else {
-          // 标题完整展示：不截断、不限行数，长问题换行后卡片高度自然增长（瀑布流不强行对齐行）。
           Text(this.presentation.title)
-            .fontSize($r('app.float.heading_font_size'))
+            .fontSize(16.5)
+            .lineHeight(23)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.primary_text'))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
 
           if (this.presentation.authorName !== undefined) {
             Row({ space: $r('app.float.spacing_xsmall') }) {
               if ((this.presentation.authorAvatarUrl ?? '').length > 0) {
                 Image(this.presentation.authorAvatarUrl)
-                  .width(20)
-                  .height(20)
-                  .borderRadius(10)
+                  .width(18)
+                  .height(18)
+                  .borderRadius(9)
                   .alt('用户头像')
               }
               Text(this.presentation.authorName ?? '')
@@ -98,21 +104,14 @@ export struct FeedContentCard {
             .alignItems(VerticalAlign.Center)
           }
 
-          // 图片/视频封面为左侧大图，摘要与补充说明排在右侧（对齐主页示意）。
+          // 对齐官方知乎“左文右图”紧凑布局：左侧摘要与补充说明，右侧固定紧凑缩略图。
           Row({ space: $r('app.float.spacing_small') }) {
-            if (this.hasThumbnail()) {
-              FeedThumbnail({ url: this.presentation.thumbnailUrl ?? '' })
-                .width('42%')
-                .aspectRatio(1)
-                .constraintSize({ maxHeight: 150 })
-                .borderRadius($r('app.float.spacing_small'))
-            }
             Column({ space: $r('app.float.spacing_xsmall') }) {
               if (this.presentation.excerpt.trim().length > 0) {
                 Text(this.presentation.excerpt)
-                  .fontSize($r('app.float.body_font_size'))
+                  .fontSize(14)
+                  .lineHeight(20)
                   .fontColor($r('app.color.secondary_text'))
-                  // 多列卡宽收窄，摘要由三行收至两行；带图时按左侧大图高度铺满。
                   .maxLines(feedCardExcerptMaxLines(this.hasThumbnail(), this.columns))
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
@@ -128,6 +127,13 @@ export struct FeedContentCard {
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
+            if (this.hasThumbnail()) {
+              FeedThumbnail({ url: this.presentation.thumbnailUrl ?? '' })
+                .width(96)
+                .height(64)
+                .borderRadius(8)
+                .clip(true)
+            }
           }
           .width('100%')
           .alignItems(VerticalAlign.Top)
@@ -138,7 +144,7 @@ export struct FeedContentCard {
             .id(this.footerTestId)
             .fontSize($r('app.float.secondary_font_size'))
             .fontColor($r('app.color.secondary_text'))
-            .maxLines(2)
+            .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
           this.moreSlot()
@@ -151,13 +157,13 @@ export struct FeedContentCard {
     }
     .id(this.cardTestId)
     .width('100%')
-    // 分割线样式与正文页两侧留白对齐（容器 page_padding + 这里的 8vp = 20vp）；
-    // 卡片样式保留 card_padding，卡面内需要内缩。
+    // 分割线样式与正文页两侧留白对齐（容器 page_padding + 这里的 8vp = 20vp），上下收紧为 11vp；
+    // 卡片样式四边统一 12vp，保持紧凑清晰的呼吸留白。
     .padding({
-      left: this.usesCardSurface() ? $r('app.float.card_padding') : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
-      right: this.usesCardSurface() ? $r('app.float.card_padding') : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
-      top: $r('app.float.card_padding'),
-      bottom: $r('app.float.card_padding')
+      left: this.usesCardSurface() ? 12 : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
+      right: this.usesCardSurface() ? 12 : FEED_DIVIDER_ITEM_HORIZONTAL_PADDING_VP,
+      top: this.usesCardSurface() ? 12 : 11,
+      bottom: this.usesCardSurface() ? 12 : 11
     })
     .borderRadius(this.usesCardSurface() ? $r('app.float.card_radius') : 0)
     .backgroundColor(this.usesCardSurface() ? $r('app.color.surface_background') : Color.Transparent)

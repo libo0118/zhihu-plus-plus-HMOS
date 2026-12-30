@@ -5,6 +5,7 @@ import {
   ChannelFeedItemKind,
   ChannelFeedPage,
   DailyStorySummary,
+  EveryoneSeeingHotComment,
   isDailyFeedDateCursor,
   RecentFollowingUser
 } from './ChannelFeedModels';
@@ -14,6 +15,7 @@ import {
   jsonBoolean,
   JsonBooleanValue,
   jsonIntegerLiteral,
+  JsonNullValue,
   jsonNumber,
   JsonNumberValue,
   jsonObject,
@@ -125,11 +127,226 @@ function firstChildThumbnail(item: JsonObjectValue): string {
   return '';
 }
 
+interface MobileTargetIdentity {
+  readonly kind: FeedTargetKind;
+  readonly id: string;
+  readonly questionId?: string;
+}
+
+function resolveMobileTargetIdentity(linkUrl: string, cardId: string): MobileTargetIdentity | undefined {
+  const trimmedUrl = linkUrl.trim();
+  if (trimmedUrl.length > 0) {
+    const qaMatch = /\/question\/(\d{1,30})\/answer\/(\d{1,30})(?:[/?#]|$)/.exec(trimmedUrl);
+    if (qaMatch !== null) {
+      return { kind: FeedTargetKind.ANSWER, id: qaMatch[2], questionId: qaMatch[1] };
+    }
+    const answerMatch = /\/answer\/(\d{1,30})(?:[/?#]|$)/.exec(trimmedUrl);
+    if (answerMatch !== null) {
+      return { kind: FeedTargetKind.ANSWER, id: answerMatch[1] };
+    }
+    const articleMatch = /\/p\/(\d{1,30})(?:[/?#]|$)/.exec(trimmedUrl);
+    if (articleMatch !== null) {
+      return { kind: FeedTargetKind.ARTICLE, id: articleMatch[1] };
+    }
+    const questionMatch = /\/question\/(\d{1,30})(?:[/?#]|$)/.exec(trimmedUrl);
+    if (questionMatch !== null) {
+      return { kind: FeedTargetKind.QUESTION, id: questionMatch[1] };
+    }
+    const videoMatch = /\/zvideo\/(\d{1,30})(?:[/?#]|$)/.exec(trimmedUrl);
+    if (videoMatch !== null) {
+      return { kind: FeedTargetKind.VIDEO, id: videoMatch[1] };
+    }
+  }
+  const trimmedCardId = cardId.trim();
+  const answerCard = /^A_(\d{1,30})$/.exec(trimmedCardId);
+  if (answerCard !== null) {
+    return { kind: FeedTargetKind.ANSWER, id: answerCard[1] };
+  }
+  const articleCard = /^P_(\d{1,30})$/.exec(trimmedCardId);
+  if (articleCard !== null) {
+    return { kind: FeedTargetKind.ARTICLE, id: articleCard[1] };
+  }
+  const questionCard = /^Q_(\d{1,30})$/.exec(trimmedCardId);
+  if (questionCard !== null) {
+    return { kind: FeedTargetKind.QUESTION, id: questionCard[1] };
+  }
+  return undefined;
+}
+
+function extractImageAreaUrl(imageArea: JsonObjectValue | undefined): string | undefined {
+  if (imageArea === undefined) {
+    return undefined;
+  }
+  const primary = jsonString(imageArea.get('url'))?.trim() ?? '';
+  if (primary.length > 0) {
+    return primary;
+  }
+  const urls = imageArea.get('urls');
+  if (urls instanceof JsonArrayValue) {
+    for (let index = 0; index < urls.items.length; index += 1) {
+      const candidate = jsonString(urls.items[index])?.trim() ?? '';
+      if (candidate.length > 0) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
+function extractHotLabel(item: JsonObjectValue): string | undefined {
+  const cardLabel = jsonObject(item.get('card_label'));
+  const cardLabelType = (jsonString(cardLabel?.get('type')) ?? '').trim().toLowerCase();
+  if (cardLabelType === 'hot' || cardLabelType === 'new') {
+    return cardLabelType;
+  }
+  if (jsonBoolean(item.get('debut')) === true) {
+    return 'new';
+  }
+  const trend = jsonNumber(item.get('trend'));
+  if (trend !== undefined && trend > 0) {
+    return 'hot';
+  }
+  return undefined;
+}
+
+function sanitizeHotExcerpt(rawExcerpt: string): string {
+  const plain = htmlExcerptToText(rawExcerpt);
+  return /^[\[【]视频[\]】]$/.test(plain.trim()) ? '' : plain;
+}
+
+function isMobileHotStyleItem(item: JsonObjectValue): boolean {
+  if (jsonString(item.get('style_type')) !== '10') {
+    return false;
+  }
+  const target = jsonObject(item.get('target'));
+  return target !== undefined && jsonObject(target.get('title_area')) !== undefined &&
+    jsonString(target.get('type')) === undefined;
+}
+
+function decodeMobileHotItem(item: JsonObjectValue): ChannelContentItem | undefined {
+  const target = jsonObject(item.get('target'));
+  if (target === undefined) {
+    return undefined;
+  }
+  const linkObj = jsonObject(target.get('link'));
+  const linkUrl = (jsonString(linkObj?.get('url')) ?? '').trim();
+  const cardId = (jsonString(item.get('card_id')) ?? '').trim();
+  const identity = resolveMobileTargetIdentity(linkUrl, cardId);
+  if (identity === undefined) {
+    return undefined;
+  }
+  const titleArea = jsonObject(target.get('title_area'));
+  const title = (jsonString(titleArea?.get('text')) ?? '').trim();
+  if (title.length === 0) {
+    return undefined;
+  }
+  const excerptArea = jsonObject(target.get('excerpt_area'));
+  const excerpt = sanitizeHotExcerpt(jsonString(excerptArea?.get('text')) ?? '');
+  const thumbnailUrl = extractImageAreaUrl(jsonObject(target.get('image_area')));
+  const metricsArea = jsonObject(target.get('metrics_area'));
+  const metricsText = (jsonString(metricsArea?.get('text')) ?? '').trim();
+  const feedSpecific = jsonObject(item.get('feed_specific'));
+  const rawAnswerCount = jsonNumber(feedSpecific?.get('answer_count'));
+  const answerCount = rawAnswerCount !== undefined && Number.isSafeInteger(rawAnswerCount) && rawAnswerCount >= 0
+    ? rawAnswerCount : undefined;
+  const hotLabel = extractHotLabel(item);
+  const candidateId = (jsonString(item.get('id')) ?? jsonIntegerLiteral(item.get('id')) ?? '').trim();
+  const rawId = candidateId.length > 0 ? candidateId : `${identity.kind}_${identity.id}`;
+  const feedTarget: FeedTargetSummary = {
+    kind: identity.kind,
+    id: identity.id,
+    title: title,
+    excerpt: excerpt,
+    url: linkUrl,
+    thumbnailUrl: thumbnailUrl,
+    answerCount: identity.kind === FeedTargetKind.QUESTION ? answerCount : undefined,
+    questionId: identity.questionId,
+    topicIds: []
+  };
+  const feedItem: FeedItem = {
+    id: rawId,
+    verb: '',
+    actionText: metricsText.length > 0 ? metricsText : undefined,
+    createdAt: 0,
+    updatedAt: 0,
+    target: feedTarget
+  };
+  return {
+    kind: ChannelFeedItemKind.CONTENT,
+    feedItem: feedItem,
+    topicIds: [],
+    hotLabel: hotLabel,
+    hotMetricsText: metricsText.length > 0 ? metricsText : undefined
+  };
+}
+
+function decodeMobilePagingCursor(object: JsonObjectValue, itemCount: number): PageCursor {
+  const pagingValue = object.get('paging');
+  if (pagingValue !== undefined && !(pagingValue instanceof JsonNullValue) &&
+    !(pagingValue instanceof JsonObjectValue)) {
+    throw invalid('feed.paging 结构无效');
+  }
+  const paging = pagingValue instanceof JsonObjectValue ? pagingValue : undefined;
+  const nextRaw = (jsonString(paging?.get('next')) ?? '').trim();
+  const prevRaw = (jsonString(paging?.get('previous')) ?? jsonString(paging?.get('prev')) ?? '').trim();
+  const isEndFlag = jsonBoolean(paging?.get('is_end'));
+  const isEnd = isEndFlag === true || nextRaw.length === 0;
+  const isStart = jsonBoolean(paging?.get('is_start')) === true;
+  const total = jsonNumber(paging?.get('totals')) ?? itemCount;
+  return {
+    isEnd: isEnd,
+    isStart: isStart,
+    next: isEnd ? undefined : nextRaw,
+    previous: prevRaw.length > 0 ? prevRaw : undefined,
+    page: jsonNumber(paging?.get('page')) ?? -1,
+    total: total
+  };
+}
+
+function checkUpstreamError(object: JsonObjectValue): void {
+  const errorValue = object.get('error');
+  if (errorValue !== undefined && !(errorValue instanceof JsonNullValue)) {
+    const error = jsonObject(errorValue);
+    const code = error === undefined ? undefined : jsonNumber(error.get('code'));
+    throw new DomainDecodeError(DomainDecodeFailureKind.UPSTREAM_ERROR,
+      `知乎接口返回错误（${code === undefined ? 'unknown' : code.toString()}）`);
+  }
+}
+
 export function decodeChannelContentPage(json: string, options?: FeedDecodeOptions): ChannelFeedPage {
   const object = root(json, 'Feed');
+  checkUpstreamError(object);
   const data = requiredArray(object, 'data', 'feed.data');
+  let hasMobileHotStyle = false;
+  for (let index = 0; index < data.items.length; index += 1) {
+    const candidate = jsonObject(data.items[index]);
+    if (candidate !== undefined && isMobileHotStyleItem(candidate)) {
+      hasMobileHotStyle = true;
+      break;
+    }
+  }
+  if (hasMobileHotStyle) {
+    const mobileItems: Array<ChannelFeedItem> = [];
+    data.items.forEach((value: JsonValue): void => {
+      const entry = jsonObject(value);
+      if (entry === undefined || !isMobileHotStyleItem(entry)) {
+        return;
+      }
+      const decodedItem = decodeMobileHotItem(entry);
+      if (decodedItem !== undefined) {
+        mobileItems.push(decodedItem);
+      }
+    });
+    return {
+      items: mobileItems,
+      cursor: decodeMobilePagingCursor(object, mobileItems.length)
+    };
+  }
+
   const targetsByItemId: Map<string, JsonObjectValue> = new Map<string, JsonObjectValue>();
   const childThumbnailsByItemId: Map<string, string> = new Map<string, string>();
+  const hotLabelsByItemId: Map<string, string> = new Map<string, string>();
+  const hotMetricsByItemId: Map<string, string> = new Map<string, string>();
   data.items.forEach((value: JsonValue): void => {
     const item = jsonObject(value);
     if (item === undefined) {
@@ -161,6 +378,14 @@ export function decodeChannelContentPage(json: string, options?: FeedDecodeOptio
       if (childThumbnail.length > 0) {
         childThumbnailsByItemId.set(key, childThumbnail);
       }
+      const hotLabel = extractHotLabel(item);
+      if (hotLabel !== undefined) {
+        hotLabelsByItemId.set(key, hotLabel);
+      }
+      const detailText = (jsonString(item.get('detail_text')) ?? '').trim();
+      if (detailText.length > 0) {
+        hotMetricsByItemId.set(key, detailText);
+      }
     }
   });
   const decoded: FeedPage = decodeFeedPage(json, options);
@@ -179,10 +404,139 @@ export function decodeChannelContentPage(json: string, options?: FeedDecodeOptio
     return {
       kind: ChannelFeedItemKind.CONTENT,
       feedItem: item,
-      topicIds: topicIds(targetsByItemId.get(item.id))
+      topicIds: topicIds(targetsByItemId.get(item.id)),
+      hotLabel: hotLabelsByItemId.get(item.id),
+      hotMetricsText: hotMetricsByItemId.get(item.id)
     };
   });
   return { items: items, cursor: decoded.cursor };
+}
+
+/**
+ * 热榜底部「大家在看」（/topstory/hot-lists/everyone-seeing）移动端流解码。
+ * 逐条容错解析：单条缺少路由或标题时跳过，不中断整页。
+ */
+export function decodeEveryoneSeeingPage(json: string): ChannelFeedPage {
+  const object = root(json, '大家在看');
+  checkUpstreamError(object);
+  const data = requiredArray(object, 'data', 'everyone_seeing.data');
+  const items: Array<ChannelFeedItem> = [];
+  data.items.forEach((value: JsonValue): void => {
+    const item = jsonObject(value);
+    if (item === undefined) {
+      return;
+    }
+    const target = jsonObject(item.get('target'));
+    if (target === undefined) {
+      return;
+    }
+    const linkObj = jsonObject(target.get('link'));
+    const linkUrl = (jsonString(linkObj?.get('url')) ?? '').trim();
+    const cardId = (jsonString(item.get('card_id')) ?? '').trim();
+    const identity = resolveMobileTargetIdentity(linkUrl, cardId);
+    if (identity === undefined) {
+      return;
+    }
+    const titleArea = jsonObject(target.get('title_area'));
+    const title = (jsonString(titleArea?.get('text')) ?? '').trim();
+    if (title.length === 0) {
+      return;
+    }
+    const excerptArea = jsonObject(target.get('excerpt_area'));
+    const excerpt = sanitizeHotExcerpt(jsonString(excerptArea?.get('text')) ?? '');
+    const thumbnailUrl = extractImageAreaUrl(jsonObject(target.get('image_area')));
+
+    const authorArea = jsonObject(target.get('author_area'));
+    const authorId = (jsonString(authorArea?.get('id')) ?? '').trim();
+    const authorName = (jsonString(authorArea?.get('name')) ?? '').trim();
+    const authorAvatar = (jsonString(authorArea?.get('avatar_url')) ?? '').trim();
+    const authorUrlToken = (jsonString(authorArea?.get('url_token')) ?? '').trim();
+    const authorIsFollowing = jsonBoolean(authorArea?.get('is_following'));
+    const author: UserProfile | undefined = authorName.length > 0 || authorId.length > 0 ? {
+      id: authorId,
+      name: authorName,
+      urlToken: authorUrlToken.length > 0 ? authorUrlToken : undefined,
+      headline: (jsonString(authorArea?.get('description')) ?? '').trim(),
+      avatarUrl: authorAvatar.length > 0 ? authorAvatar : undefined,
+      followerCount: 0,
+      isFollowing: authorIsFollowing === true,
+      isOrganization: false
+    } : undefined;
+
+    const recReasonArea = jsonObject(target.get('rec_reason_area'));
+    const rawRecText = (jsonString(recReasonArea?.get('action_text')) ??
+      jsonString(recReasonArea?.get('main_text')) ?? '').trim();
+    const recReasonText = rawRecText.length > 0 ? rawRecText : undefined;
+    let recReasonAvatarUrl: string | undefined = undefined;
+    const recAvatars = recReasonArea?.get('avatars');
+    if (recAvatars instanceof JsonArrayValue) {
+      for (let index = 0; index < recAvatars.items.length; index += 1) {
+        const candidate = (jsonString(recAvatars.items[index]) ?? '').trim();
+        if (candidate.length > 0) {
+          recReasonAvatarUrl = candidate;
+          break;
+        }
+      }
+    }
+    const tagArea = jsonObject(recReasonArea?.get('tag_area'));
+    const rawRecTag = (jsonString(tagArea?.get('text')) ?? jsonString(recReasonArea?.get('tag')) ?? '').trim();
+    const recReasonTag = rawRecTag.length > 0 ? rawRecTag : undefined;
+
+    const extra = jsonObject(item.get('extra'));
+    const uiContent = jsonObject(extra?.get('ui_content'));
+    let hotCommentPreview: EveryoneSeeingHotComment | undefined = undefined;
+    if (uiContent !== undefined) {
+      const commentName = (jsonString(uiContent.get('name')) ?? '').trim();
+      const commentAction = (jsonString(uiContent.get('action')) ?? '').trim();
+      const commentDesc = (jsonString(uiContent.get('desc')) ?? '').trim();
+      const commentAvatar = (jsonString(uiContent.get('avatar')) ?? '').trim();
+      if (commentDesc.length > 0 || commentName.length > 0) {
+        hotCommentPreview = {
+          avatarUrl: commentAvatar.length > 0 ? commentAvatar : undefined,
+          authorName: commentName,
+          actionText: commentAction,
+          content: commentDesc
+        };
+      }
+    }
+
+    const candidateId = (jsonString(item.get('id')) ?? jsonIntegerLiteral(item.get('id')) ?? '').trim();
+    const rawId = candidateId.length > 0 ? candidateId : `${identity.kind}_${identity.id}`;
+    const feedTarget: FeedTargetSummary = {
+      kind: identity.kind,
+      id: identity.id,
+      title: title,
+      excerpt: excerpt,
+      url: linkUrl,
+      thumbnailUrl: thumbnailUrl,
+      author: author,
+      questionId: identity.questionId,
+      authorIsFollowing: authorIsFollowing,
+      topicIds: []
+    };
+    const feedItem: FeedItem = {
+      id: rawId,
+      verb: '',
+      createdAt: 0,
+      updatedAt: 0,
+      target: feedTarget
+    };
+    const contentItem: ChannelContentItem = {
+      kind: ChannelFeedItemKind.CONTENT,
+      feedItem: feedItem,
+      topicIds: [],
+      isEveryoneSeeing: true,
+      recReasonText: recReasonText,
+      recReasonAvatarUrl: recReasonAvatarUrl,
+      recReasonTag: recReasonTag,
+      hotCommentPreview: hotCommentPreview
+    };
+    items.push(contentItem);
+  });
+  return {
+    items: items,
+    cursor: decodeMobilePagingCursor(object, items.length)
+  };
 }
 
 export function decodeDailyFeedPage(json: string): ChannelFeedPage {

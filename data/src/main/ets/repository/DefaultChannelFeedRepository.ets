@@ -11,11 +11,16 @@ import {
   ContentBlockingMatcher,
   ContentBlockingSession
 } from '../data/BlockingRuleStore';
-import { decodeChannelContentPage, decodeDailyFeedPage } from '../domain/ZhihuChannelFeedDecoder';
+import {
+  decodeChannelContentPage,
+  decodeDailyFeedPage,
+  decodeEveryoneSeeingPage
+} from '../domain/ZhihuChannelFeedDecoder';
 import { FeedDecodeOptions } from '../domain/ZhihuDomainDecoder';
 import { PageCursor } from '../domain/DomainModels';
 import { HttpFailure, HttpFailureKind } from '../network/HttpFailure';
 import { ZhihuHttpClient, ZhihuHttpResponse } from '../network/ZhihuHttpClient';
+import { ZhihuMobileHttpClient } from '../network/ZhihuMobileClient';
 import { HOME_FEED_INCLUDE } from './DefaultFeedRepository';
 import { ChannelFeedRepository } from './ChannelFeedRepository';
 import { preloadFeedKey, readPreloadJson } from '../cache/PreloadCache';
@@ -25,6 +30,8 @@ export const FOLLOWING_FEED_BASE_URL = 'https://www.zhihu.com/api/v3/moments?lim
 export const FOLLOWING_RECOMMEND_FEED_BASE_URL = 'https://api.zhihu.com/moments_v3?feed_type=recommend';
 export const HOT_FEED_BASE_URL =
   'https://www.zhihu.com/api/v3/feed/topstory/hot-lists/total?limit=50&mobile=true';
+export const EVERYONE_SEEING_BASE_URL =
+  'https://api.zhihu.com/topstory/hot-lists/everyone-seeing?fb_mut_pic=1&limit=15';
 export const DAILY_PRIMARY_BASE_URL = 'https://daily.zhihu.com/api/4/stories';
 export const DAILY_FALLBACK_BASE_URL = 'https://news-at.zhihu.com/api/4/stories';
 export const DAILY_HOST_RESOLUTION_ERROR_CODE = 2300006;
@@ -75,6 +82,32 @@ export function isChannelFeedCursorUrl(source: ChannelFeedSource, cursor: string
     return /^https:\/\/api\.zhihu\.com\/moments_v3(?:\?[^#]*)?$/.test(cursor);
   }
   return /^https:\/\/www\.zhihu\.com\/api\/v3\/feed\/topstory\/hot-lists\/total(?:\?[^#]*)?$/.test(cursor);
+}
+
+export function isEveryoneSeeingCursorUrl(cursor: string): boolean {
+  if (/[\u0000-\u0020\u007F-\uFFFF]/.test(cursor)) {
+    return false;
+  }
+  return /^https:\/\/api\.zhihu\.com\/topstory\/hot-lists\/everyone-seeing(?:\?[^#]*)?$/.test(cursor);
+}
+
+function normalizeEveryoneSeeingUrl(url: string): string {
+  const trimmed = url.trim();
+  if (trimmed.startsWith('http://api.zhihu.com/')) {
+    return `https://${trimmed.substring('http://'.length)}`;
+  }
+  return trimmed;
+}
+
+function canonicalEveryoneSeeingCursorKey(url: string): string {
+  const queryStart = url.indexOf('?');
+  if (queryStart < 0) {
+    return `everyone_seeing:${url}`;
+  }
+  const baseUrl = url.substring(0, queryStart);
+  const parts = url.substring(queryStart + 1).split('&').filter((part: string): boolean => part.length > 0);
+  parts.sort();
+  return `everyone_seeing:${baseUrl}?${parts.join('&')}`;
 }
 
 export function buildChannelFeedRequestUrl(source: ChannelFeedSource, cursor?: string): string {
@@ -175,19 +208,88 @@ function cloneStringSet(source: Set<string>): Set<string> {
 export class DefaultChannelFeedRepository implements ChannelFeedRepository {
   private readonly httpClient: ZhihuHttpClient;
   private readonly blockingMatcher?: ContentBlockingMatcher;
+  private readonly mobileHttpClient: ZhihuMobileHttpClient;
   private activeSource?: ChannelFeedSource;
   private requestedCursors: Set<string> = new Set<string>();
   private deliveredItemIdentities: Set<string> = new Set<string>();
   private generation: number = 0;
+  private requestedEveryoneSeeingCursors: Set<string> = new Set<string>();
+  private deliveredEveryoneSeeingIdentities: Set<string> = new Set<string>();
+  private everyoneSeeingGeneration: number = 0;
 
-  constructor(httpClient: ZhihuHttpClient = new ZhihuHttpClient(), blockingMatcher?: ContentBlockingMatcher) {
+  constructor(httpClient: ZhihuHttpClient = new ZhihuHttpClient(), blockingMatcher?: ContentBlockingMatcher,
+    mobileHttpClient?: ZhihuMobileHttpClient) {
     this.httpClient = httpClient;
     this.blockingMatcher = blockingMatcher;
+    this.mobileHttpClient = mobileHttpClient ?? new ZhihuMobileHttpClient();
   }
 
   cancel(): void {
     this.generation += 1;
+    this.everyoneSeeingGeneration += 1;
     this.httpClient.cancel();
+    this.mobileHttpClient.cancel();
+  }
+
+  async loadEveryoneSeeingPage(cursor?: string): Promise<ChannelFeedPage> {
+    const normalizedCursor = cursor === undefined ? undefined : normalizeEveryoneSeeingUrl(cursor);
+    if (normalizedCursor !== undefined && !isEveryoneSeeingCursorUrl(normalizedCursor)) {
+      throw new ChannelFeedRepositoryFailure(ChannelFeedRepositoryFailureKind.INVALID_CURSOR);
+    }
+    const requestUrl = normalizedCursor ?? EVERYONE_SEEING_BASE_URL;
+    const cursorKey = canonicalEveryoneSeeingCursorKey(requestUrl);
+    if (normalizedCursor !== undefined && this.requestedEveryoneSeeingCursors.has(cursorKey)) {
+      throw new ChannelFeedRepositoryFailure(ChannelFeedRepositoryFailureKind.REPEATED_CURSOR);
+    }
+    const requestGeneration = this.everyoneSeeingGeneration;
+    const response = await this.mobileHttpClient.execute({
+      url: requestUrl,
+      accept: 'application/json',
+      useSession: false
+    });
+    if (requestGeneration !== this.everyoneSeeingGeneration) {
+      throw new ChannelFeedRepositoryFailure(ChannelFeedRepositoryFailureKind.CANCELLED);
+    }
+    const decodedPage = decodeEveryoneSeeingPage(response.body);
+    const visibleItems = await this.filterBlockedItems(decodedPage.items);
+    if (requestGeneration !== this.everyoneSeeingGeneration) {
+      throw new ChannelFeedRepositoryFailure(ChannelFeedRepositoryFailureKind.CANCELLED);
+    }
+    const rawNext = decodedPage.cursor.next;
+    const next = rawNext === undefined ? undefined : normalizeEveryoneSeeingUrl(rawNext);
+    if (next !== undefined && !isEveryoneSeeingCursorUrl(next)) {
+      throw new ChannelFeedRepositoryFailure(ChannelFeedRepositoryFailureKind.INVALID_CURSOR);
+    }
+    const nextKey = next === undefined ? undefined : canonicalEveryoneSeeingCursorKey(next);
+    const requested = normalizedCursor === undefined
+      ? new Set<string>() : cloneStringSet(this.requestedEveryoneSeeingCursors);
+    const delivered = normalizedCursor === undefined
+      ? new Set<string>() : cloneStringSet(this.deliveredEveryoneSeeingIdentities);
+    requested.add(cursorKey);
+    const items = visibleItems.filter((item: ChannelFeedItem): boolean => {
+      const identity = channelFeedItemIdentity(item);
+      if (delivered.has(identity)) {
+        return false;
+      }
+      delivered.add(identity);
+      return true;
+    });
+    const cursorLoops = (next === undefined && !decodedPage.cursor.isEnd) || nextKey === cursorKey ||
+      (nextKey !== undefined && requested.has(nextKey));
+    this.requestedEveryoneSeeingCursors = requested;
+    this.deliveredEveryoneSeeingIdentities = delivered;
+    const normalizedPageCursor: PageCursor = {
+      isEnd: decodedPage.cursor.isEnd,
+      isStart: decodedPage.cursor.isStart,
+      next: next,
+      previous: decodedPage.cursor.previous,
+      page: decodedPage.cursor.page,
+      total: decodedPage.cursor.total
+    };
+    return {
+      items: items,
+      cursor: cursorLoops ? terminalCursor(normalizedPageCursor) : normalizedPageCursor
+    };
   }
 
   async loadPage(source: ChannelFeedSource, cursor?: string, reset: boolean = false): Promise<ChannelFeedPage> {

@@ -47,18 +47,21 @@ export default function appearancePreferencesTest(): void {
     });
 
     it('keepsFeedVisibilityPreferencesAndNormalizesValues', 0, () => {
+      expect(defaultAppearancePreferences().hotListCompactStyle).assertTrue();
       const value = normalizeAppearancePreferences({
         fabOpacity: 83,
         showFeedThumbnail: false,
         showRefreshFab: true,
         feedCardStyle: FeedCardStyle.CARD,
-        feedColumnMode: FeedColumnMode.THREE
+        feedColumnMode: FeedColumnMode.THREE,
+        hotListCompactStyle: false
       });
       expect(value.fabOpacity).assertEqual(85);
       expect(value.showFeedThumbnail).assertFalse();
       expect(value.showRefreshFab).assertTrue();
       expect(value.feedCardStyle).assertEqual(FeedCardStyle.CARD);
       expect(value.feedColumnMode).assertEqual(FeedColumnMode.THREE);
+      expect(value.hotListCompactStyle).assertFalse();
     });
 
     it('normalizesBottomNavigationSelectionAndOrder', 0, () => {

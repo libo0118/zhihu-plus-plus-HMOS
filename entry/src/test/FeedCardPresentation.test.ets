@@ -161,11 +161,11 @@ export default function feedCardPresentationTest(): void {
       expect(feedCardExcerptMaxLines(false, 2)).assertEqual(2);
       expect(feedCardExcerptMaxLines(false, 3)).assertEqual(2);
       expect(feedCardExcerptMaxLines(false, 4)).assertEqual(2);
-      // 带图：1~2 列六行、3~4 列四行。
-      expect(feedCardExcerptMaxLines(true, 1)).assertEqual(6);
-      expect(feedCardExcerptMaxLines(true, 2)).assertEqual(6);
-      expect(feedCardExcerptMaxLines(true, 3)).assertEqual(4);
-      expect(feedCardExcerptMaxLines(true, 4)).assertEqual(4);
+      // 带图：配合右侧 96×64vp 紧凑缩略图，1~2 列三行、3~4 列两行。
+      expect(feedCardExcerptMaxLines(true, 1)).assertEqual(3);
+      expect(feedCardExcerptMaxLines(true, 2)).assertEqual(3);
+      expect(feedCardExcerptMaxLines(true, 3)).assertEqual(2);
+      expect(feedCardExcerptMaxLines(true, 4)).assertEqual(2);
     });
 
     it('movesHistoryMetaIntoFooterWithoutFabricatingFields', 0, () => {
