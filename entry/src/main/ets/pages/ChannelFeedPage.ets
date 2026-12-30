@@ -751,7 +751,7 @@ export struct ChannelFeedPage {
     .padding({ left: 8, right: 10, top: 5, bottom: 5 })
     .borderRadius(12)
     .backgroundColor(this.usesCardSurface() ? $r('app.color.control_background') : $r('app.color.surface_background'))
-    .layoutWeight((item.recReasonText ?? '').length > 0 ? 1 : 0)
+    .layoutWeight(1)
   }
 
   @Builder
